@@ -1,4 +1,4 @@
-// تنظیمات برنامه از فایل .env خوانده می‌شود
+
 require("dotenv").config();
 const path = require("path");
 
@@ -7,6 +7,8 @@ function required(name) {
   if (!value) throw new Error(`متغیر ${name} در فایل .env تنظیم نشده است.`);
   return value;
 }
+
+const storageDir = process.env.DATA_DIR || path.join(__dirname, "..", "data");
 
 module.exports = {
   port: Number(process.env.PORT) || 3000,
@@ -17,6 +19,7 @@ module.exports = {
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean),
-  dbPath: path.join(__dirname, "..", "data", "app.db"),
-  uploadDir: path.join(__dirname, "..", "uploads")
+
+  dbPath: path.join(storageDir, "app.db"),
+  uploadDir: path.join(storageDir, "uploads")
 };
