@@ -929,13 +929,17 @@ function initChat() {
 }
 
 // ---------- لودینگ انیمیشنی (یک بار در هر نشست) ----------
-
 function showLoader() {
-  if (sessionStorage.getItem("st-loaded")) return;
+  if (sessionStorage.getItem("st-loaded")) {
+    document.documentElement.classList.remove("loading-screen-active");
+    return;
+  }
+
   sessionStorage.setItem("st-loaded", "1");
 
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const el = document.createElement("div");
+
   el.className = "loader";
   el.innerHTML = `
     <div class="loader-logo">
@@ -945,14 +949,18 @@ function showLoader() {
       <span class="piece p4"></span>
     </div>
     <p class="loader-text">saeed tools</p>`;
+
   document.body.appendChild(el);
 
   setTimeout(() => {
     el.classList.add("hide");
-    setTimeout(() => el.remove(), 700);
+
+    setTimeout(() => {
+      el.remove();
+      document.documentElement.classList.remove("loading-screen-active");
+    }, 700);
   }, reduce ? 0 : 2600);
 }
-
 // ---------- راه‌اندازی ----------
 
 document.addEventListener("DOMContentLoaded", async () => {

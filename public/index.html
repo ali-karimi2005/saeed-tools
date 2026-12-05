@@ -49,11 +49,91 @@
     rel="stylesheet"
   >
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <script>
+    try {
+      if (!sessionStorage.getItem("st-loaded")) {
+        document.documentElement.classList.add("loading-screen-active");
+      }
+    } catch (e) {}
+  </script>
+
+
   <!-- Main Stylesheet -->
   <link rel="stylesheet" href="css/style.css">
+
+
 </head>
 
 <body data-page="home">
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="loader" id="site-loader">
+    <div class="loader-logo">
+      <span class="piece p1"></span>
+      <span class="piece p2"></span>
+      <span class="piece p3"></span>
+      <span class="piece p4"></span>
+    </div>
+    <p class="loader-text">saeed tools</p>
+  </div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
   <header id="site-header"></header>
 

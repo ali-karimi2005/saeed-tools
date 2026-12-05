@@ -540,6 +540,23 @@ section { padding: 2.5rem 0; }
 }
 .chat-form .btn { padding: 0.6rem 1rem; }
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+html.loading-screen-active body > *:not(.loader) {
+  visibility: hidden;
+}
 /* ----- لودینگ انیمیشنی: تکه‌ها به هم وصل می‌شوند ----- */
 .loader {
   position: fixed;
