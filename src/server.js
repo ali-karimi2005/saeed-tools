@@ -12,7 +12,7 @@ const { HttpError } = require("./utils");
 seed();
 
 const app = express();
-
+app.set("trust proxy", 1);
 app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
 
 // فقط از آدرس‌های مجاز فرانت درخواست پذیرفته می‌شود
