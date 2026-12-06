@@ -259,7 +259,6 @@ function initHome() {
   const featured = document.getElementById("featured-products");
   if (featured) featured.innerHTML = PRODUCTS.slice(0, 4).map(renderProductCard).join("");
 }
-
 function initProducts() {
   const currentCat = new URLSearchParams(location.search).get("cat");
   const filters = document.getElementById("category-filters");
@@ -267,17 +266,56 @@ function initProducts() {
   const title = document.getElementById("products-title");
 
   const all = [{ id: "all", name: "همه" }, ...CATEGORIES];
+
   filters.innerHTML = all
     .map((c) => {
-      const isActive = (c.id === "all" && !currentCat) || c.id === currentCat;
-      const href = c.id === "all" ? "products.html" : `products.html?cat=${c.id}`;
+      const isActive = (c.id === "all" && !currentCat) || String(c.id) === String(currentCat);
+      const href = c.id === "all"
+        ? "products.html"
+        : `products.html?cat=${encodeURIComponent(c.id)}`;
+
       return `<a href="${href}" class="filter-chip ${isActive ? "active" : ""}">${escapeHtml(c.name)}</a>`;
     })
     .join("");
 
-  const list = currentCat ? PRODUCTS.filter((p) => p.category === currentCat) : PRODUCTS;
-  const catName = CATEGORIES.find((c) => c.id === currentCat);
+  const catName = CATEGORIES.find((c) => String(c.id) === String(currentCat));
+
+  const list = catName
+    ? PRODUCTS.filter((p) => String(p.category) === String(currentCat))
+    : currentCat
+      ? []
+      : PRODUCTS;
+
+  const pageTitle = catName
+    ? `${catName.name} | خرید ابزار در بندرعباس`
+    : "خرید انواع ابزار دستی و برقی در بندرعباس";
+
   title.textContent = catName ? catName.name : "همه محصولات";
+  document.title = `${pageTitle} | ${SHOP.name || "SAEED TOOLS"}`;
+
+  let description = document.querySelector('meta[name="description"]');
+
+  if (!description) {
+    description = document.createElement("meta");
+    description.name = "description";
+    document.head.appendChild(description);
+  }
+
+  description.content = catName
+    ? `خرید ${catName.name} از فروشگاه ابزار سعید در بندرعباس. مشاهده محصولات و قیمت‌ها.`
+    : "مشاهده و خرید انواع ابزار دستی، برقی و صنعتی از فروشگاه ابزار سعید در بندرعباس.";
+
+  let canonical = document.querySelector('link[rel="canonical"]');
+
+  if (!canonical) {
+    canonical = document.createElement("link");
+    canonical.rel = "canonical";
+    document.head.appendChild(canonical);
+  }
+
+  canonical.href = location.origin + location.pathname +
+    (catName ? `?cat=${encodeURIComponent(currentCat)}` : "");
+
   grid.innerHTML = list.length
     ? list.map(renderProductCard).join("")
     : `<p class="empty">محصولی در این دسته‌بندی وجود ندارد.</p>`;
@@ -296,7 +334,27 @@ function initProduct() {
 
   const cat = CATEGORIES.find((c) => c.id === p.category);
   const img = fileUrl(p.image);
-  document.title = `${p.name} | ${SHOP.name || ""}`;
+document.title = `${p.name} | ${SHOP.name || "SAEED TOOLS"}`;
+
+let metaDescription = document.querySelector('meta[name="description"]');
+if (!metaDescription) {
+  metaDescription = document.createElement("meta");
+  metaDescription.name = "description";
+  document.head.appendChild(metaDescription);
+}
+
+metaDescription.content = (
+  p.description || `خرید ${p.name} از فروشگاه ابزار سعید در بندرعباس`
+).slice(0, 160);
+
+let canonical = document.querySelector('link[rel="canonical"]');
+if (!canonical) {
+  canonical = document.createElement("link");
+  canonical.rel = "canonical";
+  document.head.appendChild(canonical);
+}
+
+canonical.href = location.origin + location.pathname + location.search;
   box.innerHTML = `
     <div class="detail-image">
       ${img ? `<img src="${img}" alt="${escapeHtml(p.name)}">` : `<span class="placeholder big">${escapeHtml(p.name.charAt(0))}</span>`}
