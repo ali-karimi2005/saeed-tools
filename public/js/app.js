@@ -1,3 +1,9 @@
+// فعال‌سازی لودینگ اولیه
+try {
+  if (!sessionStorage.getItem("st-loaded")) {
+    document.documentElement.classList.add("loading-screen-active");
+  }
+} catch (e) {}
 /*
   منطق صفحات کاربر. همه‌ی داده‌ها از سرور خوانده و به سرور فرستاده می‌شوند.
 */
@@ -928,35 +934,42 @@ function initChat() {
   });
 }
 
+
 // ---------- لودینگ انیمیشنی (یک بار در هر نشست) ----------
+
 function showLoader() {
-  if (sessionStorage.getItem("st-loaded")) {
+  const loader = document.getElementById("site-loader");
+
+  if (!loader) {
     document.documentElement.classList.remove("loading-screen-active");
     return;
   }
 
-  sessionStorage.setItem("st-loaded", "1");
+  let alreadyLoaded = false;
 
-  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const el = document.createElement("div");
+  try {
+    alreadyLoaded = sessionStorage.getItem("st-loaded") === "1";
+  } catch (e) {}
 
-  el.className = "loader";
-  el.innerHTML = `
-    <div class="loader-logo">
-      <span class="piece p1"></span>
-      <span class="piece p2"></span>
-      <span class="piece p3"></span>
-      <span class="piece p4"></span>
-    </div>
-    <p class="loader-text">saeed tools</p>`;
+  if (alreadyLoaded) {
+    loader.remove();
+    document.documentElement.classList.remove("loading-screen-active");
+    return;
+  }
 
-  document.body.appendChild(el);
+  try {
+    sessionStorage.setItem("st-loaded", "1");
+  } catch (e) {}
+
+  const reduce = window.matchMedia(
+    "(prefers-reduced-motion: reduce)"
+  ).matches;
 
   setTimeout(() => {
-    el.classList.add("hide");
+    loader.classList.add("hide");
 
     setTimeout(() => {
-      el.remove();
+      loader.remove();
       document.documentElement.classList.remove("loading-screen-active");
     }, 700);
   }, reduce ? 0 : 2600);
