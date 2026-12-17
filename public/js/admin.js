@@ -1,822 +1,916 @@
-/*
-  پنل مدیریت: همه‌ی اطلاعات از سرور خوانده و همه‌ی تغییرات به سرور فرستاده می‌شوند.
-*/
-
-const STATUS_LABEL = {
-  awaiting_receipt: "منتظر ارسال رسید",
-  receipt_submitted: "در انتظار تأیید",
-  confirmed: "تأیید شده",
-  rejected: "رد شده"
-};
-const REVIEW_LABEL = { pending: "در انتظار", approved: "تأیید شده", rejected: "رد شده" };
+const API = "/api/admin";
+const ADMIN_KEY = "saeed-admin-token";
+const FA = "۰۱۲۳۴۵۶۷۸۹";
+const root = document.getElementById("admin-root");
 
 const TABS = [
   ["orders", "سفارش‌ها"],
-  ["users", "کاربران"],
   ["products", "محصولات"],
   ["categories", "دسته‌بندی‌ها"],
+  ["slides", "اسلایدر"],
   ["reviews", "نظرات"],
-  ["slides", "اسلایدرها"],
-  ["chat", "چت آنلاین"],
+  ["chat", "چت"],
+  ["users", "کاربران"],
   ["storage", "فضای ذخیره‌سازی"],
   ["settings", "تنظیمات فروشگاه"]
 ];
 
-let tab = "orders";
-let openOrder = null;
-let editProductId = null;
-let editSlideId = null;
-let openConv = null;
-let reviewFilter = "pending";
+const ORDER_STATUS = {
+  awaiting_payment: "منتظر پرداخت",
+  awaiting_receipt: "منتظر ارسال رسید",
+  receipt_submitted: "فیش ارسال شده",
+  confirmed: "تأیید شده",
+  rejected: "رد شده"
+};
+const PAYMENT_STATUS = {
+  none: "—",
+  pending: "در انتظار بازگشت از درگاه",
+  paid: "پرداخت‌شده",
+  failed: "ناموفق یا لغوشده"
+};
+const REVIEW_STATUS = { pending: "در انتظار", approved: "تأیید شده", rejected: "رد شده" };
 
-const root = document.getElementById("admin-root");
+const state = {
+  tab: "orders",
+  data: {},
+  orderFilter: "all",
+  reviewFilter: "pending",
+  openOrder: null,
+  openConv: null
+};
 
 // ---------- ابزارهای کمکی ----------
 
-function esc(s) {
-  return String(s ?? "").replace(/[&<>"']/g, (c) =>
-    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])
-  );
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fa = (n) => String(n).replace(/\d/g, (d) => FA[d]);
+const money = (n) => fa(Number(n).toLocaleString("en-US")) + " تومان";
+const dateFa = (v) => (v ? fa(new Date(v).toLocaleString("fa-IR")) : "—");
+const mb = (bytes) => fa((bytes / 1024 / 1024).toFixed(2)) + " مگابایت";
+
+function toast(msg, ok = true) {
+  const t = document.createElement("div");
+  t.textContent = msg;
+  t.style.cssText =
+    "position:fixed;bottom:20px;left:50%;transform:translateX(-50%);padding:12px 20px;border-radius:10px;color:#fff;z-index:999;font-family:inherit;" +
+    (ok ? "background:#2e7d32;" : "background:#c62828;");
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), 3000);
 }
 
-function money(v) {
-  return Number(v).toLocaleString("fa-IR") + " تومان";
+// ---------- ارتباط با API ----------
+
+function adminGetToken() {
+  return sessionStorage.getItem(ADMIN_KEY);
 }
 
-function fmtDate(d) {
-  return d ? new Date(d).toLocaleString("fa-IR") : "—";
+function logoutAdmin() {
+  sessionStorage.removeItem(ADMIN_KEY);
+  location.reload();
 }
 
-function fmtSize(bytes) {
-  if (bytes >= 1024 * 1024) return (bytes / 1024 / 1024).toFixed(2) + " MB";
-  return Math.max(1, Math.round(bytes / 1024)) + " KB";
-}
-
-function confirmText(o) {
-  return `سلام ${o.customer.name} عزیز، سفارش شما با کد ${o.id} به مبلغ ${money(o.total)} تأیید شد. از خرید شما از ${SHOP.name || "فروشگاه"} سپاسگزاریم.`;
-}
-
-// درخواست به API با توکن ادمین؛ اگر توکن منقضی شده باشد به صفحه‌ی ورود می‌رود
 async function adminApi(path, opts = {}) {
-  try {
-    return await api("/admin" + path, { ...opts, admin: true });
-  } catch (e) {
-    if (e.status === 401) {
-      clearToken(true);
-      login();
-    }
-    throw e;
+  const headers = { Accept: "application/json" };
+  let body;
+  if (opts.form) {
+    body = opts.form;
+  } else if (opts.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify(opts.body);
   }
+  const token = adminGetToken();
+  if (token) headers.Authorization = "Bearer " + token;
+
+  let res;
+  try {
+    res = await fetch(API + path, { method: opts.method || "GET", headers, body });
+  } catch (e) {
+    throw new Error("ارتباط با سرور برقرار نشد.");
+  }
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && path !== "/login") {
+    logoutAdmin();
+    throw new Error("نشست مدیر تمام شده است.");
+  }
+  if (!res.ok) throw new Error(data.error || "خطای ناشناخته");
+  return data;
 }
 
-// ---------- ورود و قاب اصلی ----------
+// ---------- ورود ----------
 
-function login() {
+function renderLogin(message = "") {
   root.innerHTML = `
     <div class="login-wrap">
-      <form class="card login-card" data-form="login">
+      <form class="card login-card" id="login-form">
         <h2>ورود به پنل مدیریت</h2>
         <div class="form-row">
           <label for="user">نام کاربری</label>
-          <input id="user" name="user" required>
+          <input id="user" name="username" required>
         </div>
         <div class="form-row">
           <label for="pass">رمز عبور</label>
-          <input id="pass" name="pass" type="password" required>
+          <input id="pass" name="password" type="password" required>
         </div>
-        <p class="error-text" id="login-error" hidden></p>
+        <p class="error-text" id="login-error" ${message ? "" : "hidden"}>${esc(message)}</p>
         <button class="btn btn-primary" style="width:100%">ورود</button>
       </form>
     </div>`;
+
+  document.getElementById("login-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    try {
+      const r = await adminApi("/login", { method: "POST", body: { username: f.get("username"), password: f.get("password") } });
+      sessionStorage.setItem(ADMIN_KEY, r.token);
+      location.reload();
+    } catch (ex) {
+      const err = document.getElementById("login-error");
+      err.textContent = ex.message;
+      err.hidden = false;
+    }
+  });
 }
+
+// ---------- قاب اصلی ----------
 
 function shell() {
   root.innerHTML = `
     <div class="admin-wrap">
       <aside class="admin-side">
         <div class="admin-brand">saeed tools</div>
-        <nav class="admin-nav">${TABS.map(([k, l]) => `<button class="tab" data-tab="${k}">${l}</button>`).join("")}</nav>
-        <a href="index.html" class="tab">بازگشت به سایت</a>
-        <button class="btn" data-action="logout">خروج</button>
+        <nav class="admin-nav">
+          ${TABS.map(([k, l]) => `<button class="tab ${k === state.tab ? "active" : ""}" data-tab="${k}">${l}</button>`).join("")}
+        </nav>
+        <a href="index.html" class="tab" target="_blank">بازگشت به سایت</a>
+        <button class="btn" id="logout">خروج</button>
       </aside>
       <main class="admin-main" id="admin-main"></main>
     </div>`;
-  return render();
 }
 
-// داده‌های لازم برای تب فعلی را از سرور می‌خواند
-async function loadTabData() {
-  const d = {};
-  switch (tab) {
-    case "orders":
-      d.orders = await adminApi("/orders");
-      break;
-    case "users":
-      d.users = await adminApi("/users");
-      break;
-    case "products":
-      d.products = await adminApi("/products");
-      d.categories = await adminApi("/categories");
-      break;
-    case "categories":
-      d.categories = await adminApi("/categories");
-      break;
-    case "reviews":
-      d.reviews = await adminApi(`/reviews?status=${reviewFilter}`);
-      d.products = await adminApi("/products");
-      break;
-    case "slides":
-      d.slides = await adminApi("/slides");
-      d.products = await adminApi("/products");
-      d.categories = await adminApi("/categories");
-      break;
-    case "chat":
-      d.convs = await adminApi("/chat");
-      d.msgs = openConv ? await adminApi(`/chat/${encodeURIComponent(openConv)}`) : [];
-      break;
-    case "storage":
-      d.storage = await adminApi("/storage");
-      break;
-    case "settings":
-      d.settings = await adminApi("/settings");
-      break;
-  }
-  return d;
+function mainBox() {
+  return document.getElementById("admin-main");
 }
 
-async function render() {
-  const main = document.getElementById("admin-main");
+async function load() {
+  const main = mainBox();
   if (!main) return;
-  document.querySelectorAll("[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
-  let d;
+  main.innerHTML = `<p class="hint">در حال بارگذاری...</p>`;
   try {
-    d = await loadTabData();
+    switch (state.tab) {
+      case "orders":
+        state.data.orders = await adminApi("/orders");
+        return renderOrders();
+      case "products":
+        [state.data.products, state.data.categories] = await Promise.all([adminApi("/products"), adminApi("/categories")]);
+        return renderProducts();
+      case "categories":
+        state.data.categories = await adminApi("/categories");
+        return renderCategories();
+      case "slides":
+        [state.data.slides, state.data.products, state.data.categories] = await Promise.all([
+          adminApi("/slides"),
+          adminApi("/products"),
+          adminApi("/categories")
+        ]);
+        return renderSlides();
+      case "reviews":
+        [state.data.reviews, state.data.products] = await Promise.all([
+          adminApi(`/reviews?status=${state.reviewFilter}`),
+          adminApi("/products")
+        ]);
+        return renderReviews();
+      case "chat":
+        state.data.convs = await adminApi("/chat");
+        state.data.msgs = state.openConv ? await adminApi(`/chat/${encodeURIComponent(state.openConv)}`) : [];
+        return renderChat();
+      case "users":
+        state.data.users = await adminApi("/users");
+        return renderUsers();
+      case "storage":
+        state.data.storage = await adminApi("/storage");
+        return renderStorage();
+      case "settings":
+        state.data.settings = await adminApi("/settings");
+        return renderSettings();
+    }
   } catch (e) {
     main.innerHTML = `<p class="error-text">${esc(e.message)}</p>`;
-    return;
   }
-  const views = {
-    orders: viewOrders,
-    users: viewUsers,
-    products: viewProducts,
-    categories: viewCategories,
-    reviews: viewReviews,
-    slides: viewSlides,
-    chat: viewChat,
-    storage: viewStorage,
-    settings: viewSettings
-  };
-  main.innerHTML = views[tab](d);
 }
 
 // ---------- سفارش‌ها ----------
 
-function receiptHtml(o) {
-  if (!o.receipt) return `<p class="hint">رسیدی ارسال نشده است.</p>`;
-  const url = fileUrl(o.receipt);
-  const isImage = (o.receiptType || "").startsWith("image/");
-  return `
-    ${isImage ? `<img class="receipt" src="${url}" alt="رسید">` : ""}
-    <p>
-      <a href="${url}" target="_blank" rel="noopener">مشاهده‌ی کامل رسید</a>
-      <button class="btn btn-sm btn-danger" data-action="receipt-delete" data-id="${esc(o.id)}">حذف رسید از حافظه</button>
-    </p>`;
+function statusBadge(status) {
+  return `<span class="status s-${esc(status)}">${esc(ORDER_STATUS[status] || status)}</span>`;
 }
 
-function orderDetail(o) {
-  const items = o.items.map((i) => `<li>${esc(i.name)} × ${i.qty} — ${money(i.price * i.qty)}</li>`).join("");
-  const actions =
-    o.status === "confirmed" || o.status === "rejected"
-      ? ""
-      : `<div class="actions">
-           <button class="btn btn-primary" data-action="order-confirm" data-id="${esc(o.id)}">تأیید سفارش</button>
-           <button class="btn btn-danger" data-action="order-reject" data-id="${esc(o.id)}">رد سفارش</button>
-         </div>`;
-  const msg =
-    o.status === "confirmed"
-      ? `<div class="msg-box">
-           <p>پیام آماده برای ارسال به مشتری:</p>
-           <textarea readonly rows="3">${esc(confirmText(o))}</textarea>
-           <div class="actions">
-             <button class="btn" data-action="copy" data-text="${esc(confirmText(o))}">کپی پیام</button>
-             <a class="btn" href="tel:${esc(o.customer.phone)}">تماس با مشتری</a>
-           </div>
-         </div>`
-      : "";
-  return `
-    <div class="order-detail">
-      <p><strong>آدرس:</strong> ${esc(o.customer.address) || "—"}</p>
-      <ul>${items}</ul>
-      <p><strong>جمع کل:</strong> ${money(o.total)}</p>
-      ${receiptHtml(o)}
-      ${actions}
-      ${msg}
-    </div>`;
+function paymentBadge(o) {
+  if (o.paymentMethod === "card") return `<span class="status s-awaiting_receipt">کارت‌به‌کارت (قدیمی)</span>`;
+  const cls = o.paymentStatus === "paid" ? "s-confirmed" : o.paymentStatus === "failed" ? "s-rejected" : "s-awaiting_receipt";
+  return `<span class="status ${cls}">${esc(PAYMENT_STATUS[o.paymentStatus] || o.paymentStatus)}</span>`;
 }
 
-function viewOrders(d) {
-  if (!d.orders.length) return `<h2>سفارش‌ها</h2><p class="empty">هنوز سفارشی ثبت نشده است.</p>`;
-  const list = d.orders
-    .map(
-      (o) => `
-      <div class="card order-card">
-        <div class="order-head" data-action="order-open" data-id="${esc(o.id)}">
-          <div>
-            <strong>${esc(o.id)}</strong> — ${esc(o.customer.name)} —
-            <span dir="ltr">${esc(o.customer.phone)}</span>
-          </div>
-          <div>${money(o.total)} <span class="status s-${o.status}">${STATUS_LABEL[o.status]}</span></div>
-        </div>
-        ${openOrder === o.id ? orderDetail(o) : ""}
-      </div>`
-    )
-    .join("");
-  return `<h2>سفارش‌ها</h2>${list}`;
-}
+function renderOrders() {
+  const main = mainBox();
+  const f = state.orderFilter;
+  const list = state.data.orders.filter((o) => {
+    if (f === "all") return true;
+    if (f === "online") return o.paymentMethod !== "card";
+    if (f === "card") return o.paymentMethod === "card";
+    return o.status === f;
+  });
 
-// ---------- کاربران ----------
-
-function viewUsers(d) {
-  if (!d.users.length) return `<h2>کاربران</h2><p class="empty">هنوز کاربری ثبت‌نام نکرده است.</p>`;
-  const rows = d.users
-    .map(
-      (u) => `
-      <tr>
-        <td>${esc(u.name)}</td>
-        <td dir="ltr">${esc(u.phone)}</td>
-        <td>${fmtDate(u.createdAt)}</td>
-        <td>${fmtDate(u.lastLogin)}</td>
-        <td>${u.orderCount}</td>
-        <td>${u.reviewCount}</td>
-        <td><button class="btn btn-sm btn-danger" data-action="user-delete" data-id="${esc(u.id)}">حذف</button></td>
-      </tr>`
-    )
-    .join("");
-  return `
-    <h2>کاربران</h2>
-    <p class="hint">تعداد کل: ${d.users.length}. رمز عبور کاربران به صورت رمزگذاری‌شده ذخیره می‌شود و قابل مشاهده نیست.</p>
-    <div class="card table-wrap">
+  main.innerHTML = `
+    <h1>سفارش‌ها</h1>
+    <div class="filters">
+      ${[
+        ["all", "همه"],
+        ["awaiting_payment", "منتظر پرداخت"],
+        ["confirmed", "تأیید شده"],
+        ["rejected", "رد شده"],
+        ["online", "آنلاین"],
+        ["card", "کارت‌به‌کارت قدیمی"]
+      ]
+        .map(([k, l]) => `<button class="filter-chip ${f === k ? "active" : ""}" data-f="${k}">${l}</button>`)
+        .join("")}
+    </div>
+    <div class="table-wrap">
       <table>
-        <thead><tr><th>نام</th><th>موبایل</th><th>ثبت‌نام</th><th>آخرین ورود</th><th>سفارش</th><th>نظر</th><th></th></tr></thead>
-        <tbody>${rows}</tbody>
+        <thead><tr><th>کد سفارش</th><th>مشتری</th><th>مبلغ</th><th>وضعیت</th><th>پرداخت</th><th>تاریخ</th></tr></thead>
+        <tbody>
+          ${list.length
+            ? list
+                .map(
+                  (o) => `
+              <tr class="clickable" data-open="${esc(o.id)}">
+                <td>${esc(o.id)}</td>
+                <td>${esc(o.customer.name)}<br><small dir="ltr">${esc(o.customer.phone)}</small></td>
+                <td>${money(o.total)}</td>
+                <td>${statusBadge(o.status)}</td>
+                <td>${paymentBadge(o)}</td>
+                <td>${dateFa(o.date)}</td>
+              </tr>`
+                )
+                .join("")
+            : `<tr><td colspan="6" class="empty">سفارشی پیدا نشد.</td></tr>`}
+        </tbody>
       </table>
+    </div>
+    <div id="order-detail"></div>`;
+
+  main.querySelectorAll("[data-f]").forEach((b) => {
+    b.onclick = () => {
+      state.orderFilter = b.dataset.f;
+      renderOrders();
+    };
+  });
+  main.querySelectorAll("[data-open]").forEach((row) => {
+    row.onclick = () => {
+      state.openOrder = row.dataset.open;
+      renderOrderDetail();
+    };
+  });
+  renderOrderDetail();
+}
+
+function renderOrderDetail() {
+  const box = document.getElementById("order-detail");
+  if (!box) return;
+  const o = state.data.orders.find((x) => x.id === state.openOrder);
+  if (!o) {
+    box.innerHTML = "";
+    return;
+  }
+  const isOnline = o.paymentMethod !== "card";
+  const canConfirm = !isOnline && o.status === "receipt_submitted";
+  const canReject = !isOnline && o.status !== "confirmed" && o.status !== "rejected";
+
+  box.innerHTML = `
+    <section class="card order-detail">
+      <div class="order-head">
+        <h2>سفارش ${esc(o.id)}</h2>
+        <button class="btn btn-sm" id="close-detail">بستن</button>
+      </div>
+
+      <div class="grid2">
+        <div>
+          <h3>مشتری</h3>
+          <p>${esc(o.customer.name)}</p>
+          <p dir="ltr">${esc(o.customer.phone)}</p>
+          <p>${esc(o.customer.address || "آدرس ثبت نشده")}</p>
+        </div>
+        <div>
+          <h3>پرداخت</h3>
+          <p>روش: ${isOnline ? "درگاه زرین‌پال" : "کارت‌به‌کارت (قدیمی)"}</p>
+          <p>وضعیت پرداخت: ${paymentBadge(o)}</p>
+          ${isOnline ? `<p>کد پیگیری درگاه: <span dir="ltr">${esc(o.gatewayRefId || "—")}</span></p><p>زمان پرداخت: ${dateFa(o.paidAt)}</p>` : ""}
+          <p>وضعیت سفارش: ${statusBadge(o.status)}</p>
+          <p>تاریخ ثبت: ${dateFa(o.date)}</p>
+        </div>
+      </div>
+
+      <h3>اقلام سفارش</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>محصول</th><th>قیمت</th><th>تعداد</th><th>جمع</th></tr></thead>
+          <tbody>
+            ${o.items.map((i) => `<tr><td>${esc(i.name)}</td><td>${money(i.price)}</td><td>${fa(i.qty)}</td><td>${money(i.price * i.qty)}</td></tr>`).join("")}
+          </tbody>
+          <tfoot><tr><th colspan="3">جمع کل</th><th>${money(o.total)}</th></tr></tfoot>
+        </table>
+      </div>
+
+      ${!isOnline ? `<h3>فیش واریزی</h3>${receiptHtml(o)}` : ""}
+
+      <div class="actions">
+        ${canConfirm ? `<button class="btn btn-primary" data-act="confirm">تأیید پرداخت</button>` : ""}
+        ${canReject ? `<button class="btn btn-danger" data-act="reject">رد سفارش</button>` : ""}
+        ${isOnline ? `<p class="hint">پرداخت این سفارش به‌صورت خودکار از درگاه تأیید می‌شود و نیازی به تأیید دستی ندارد.</p>` : ""}
+      </div>
+    </section>`;
+
+  document.getElementById("close-detail").onclick = () => {
+    state.openOrder = null;
+    box.innerHTML = "";
+  };
+  box.querySelectorAll("[data-act]").forEach((btn) => {
+    btn.onclick = () => orderAction(o.id, btn.dataset.act);
+  });
+}
+
+function receiptHtml(o) {
+  if (!o.receipt) return `<p class="hint">فیش ارسال نشده است.</p>`;
+  const isPdf = (o.receiptType || "").includes("pdf");
+  return `
+    <div class="receipt">
+      ${isPdf ? `<a href="${esc(o.receipt)}" target="_blank">مشاهده فایل PDF</a>` : `<a href="${esc(o.receipt)}" target="_blank"><img src="${esc(o.receipt)}" alt="فیش واریزی" style="max-width:260px;border-radius:8px"></a>`}
+      <small>ارسال شده: ${dateFa(o.receiptDate)}</small>
+      ${o.status !== "confirmed" ? `<div><button class="btn btn-sm btn-danger" data-act="del-receipt">حذف فیش</button></div>` : ""}
     </div>`;
+}
+
+async function orderAction(id, act) {
+  try {
+    if (act === "confirm") {
+      if (!confirm("پرداخت این سفارش تأیید شود؟")) return;
+      await adminApi(`/orders/${encodeURIComponent(id)}/confirm`, { method: "POST" });
+      toast("سفارش تأیید شد.");
+    }
+    if (act === "reject") {
+      if (!confirm("این سفارش رد شود؟")) return;
+      await adminApi(`/orders/${encodeURIComponent(id)}/reject`, { method: "POST" });
+      toast("سفارش رد شد.");
+    }
+    if (act === "del-receipt") {
+      if (!confirm("فیش این سفارش حذف شود؟")) return;
+      await adminApi(`/orders/${encodeURIComponent(id)}/receipt`, { method: "DELETE" });
+      toast("فیش حذف شد.");
+    }
+    state.data.orders = await adminApi("/orders");
+    renderOrders();
+  } catch (e) {
+    toast(e.message, false);
+  }
 }
 
 // ---------- محصولات ----------
 
-function productForm(p, categories) {
-  const catOptions = categories
-    .map((c) => `<option value="${esc(c.id)}" ${p && p.category === c.id ? "selected" : ""}>${esc(c.name)}</option>`)
-    .join("");
-  return `
-    <div class="card">
-      <h3>${p ? "ویرایش محصول" : "افزودن محصول جدید"}</h3>
-      <form data-form="product" data-id="${p ? p.id : ""}">
-        <div class="grid2">
-          <div class="form-row"><label>نام محصول</label><input name="name" required value="${esc(p ? p.name : "")}"></div>
-          <div class="form-row"><label>دسته‌بندی</label><select name="category">${catOptions}</select></div>
-          <div class="form-row"><label>قیمت (تومان)</label><input type="number" name="price" min="0" required value="${p ? p.price : ""}"></div>
-          <div class="form-row"><label>تصویر (حداکثر ۴ مگابایت)</label><input type="file" name="image" accept="image/*"></div>
-        </div>
-        <div class="form-row"><label>توضیحات</label><textarea name="description" rows="3">${esc(p ? p.description : "")}</textarea></div>
-        <label class="check"><input type="checkbox" name="inStock" ${!p || p.inStock ? "checked" : ""}> موجود در انبار</label>
-        <div class="actions">
-          <button class="btn btn-primary">${p ? "ذخیره تغییرات" : "افزودن محصول"}</button>
-          ${p ? `<button type="button" class="btn" data-action="product-cancel">انصراف</button>` : ""}
-        </div>
-      </form>
-    </div>`;
+function renderProducts() {
+  const main = mainBox();
+  const cats = state.data.categories;
+  const products = state.data.products;
+  main.innerHTML = `
+    <div class="head-row" style="display:flex;justify-content:space-between;align-items:center">
+      <h1>محصولات</h1>
+      <button class="btn btn-primary" id="new-product">افزودن محصول</button>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>تصویر</th><th>نام</th><th>دسته‌بندی</th><th>قیمت</th><th>موجودی</th><th></th></tr></thead>
+        <tbody>
+          ${products
+            .map(
+              (p) => `
+            <tr>
+              <td>${p.image ? `<img class="thumb" src="${esc(p.image)}" alt="">` : `<span class="empty-thumb"></span>`}</td>
+              <td>${esc(p.name)}</td>
+              <td>${esc((cats.find((c) => c.id === p.category) || {}).name || "—")}</td>
+              <td>${money(p.price)}</td>
+              <td><span class="status ${p.inStock ? "s-confirmed" : "s-rejected"}">${p.inStock ? "موجود" : "ناموجود"}</span></td>
+              <td class="row-actions">
+                <button class="btn btn-sm" data-edit="${p.id}">ویرایش</button>
+                <button class="btn btn-sm btn-danger" data-del="${p.id}">حذف</button>
+              </td>
+            </tr>`
+            )
+            .join("")}
+        </tbody>
+      </table>
+    </div>
+    <div id="form-area"></div>`;
+
+  document.getElementById("new-product").onclick = () => productForm(null);
+  main.querySelectorAll("[data-edit]").forEach((b) => (b.onclick = () => productForm(products.find((p) => p.id === Number(b.dataset.edit)))));
+  main.querySelectorAll("[data-del]").forEach((b) => (b.onclick = () => deleteItem(`/products/${b.dataset.del}`, "محصول حذف شود؟")));
 }
 
-function viewProducts(d) {
-  const editing = editProductId ? d.products.find((p) => p.id === editProductId) : null;
-  const rows = d.products
-    .map((x) => {
-      const cat = d.categories.find((c) => c.id === x.category);
-      const img = fileUrl(x.image);
-      return `
-        <tr>
-          <td>${img ? `<img class="thumb" src="${img}" alt="">` : "—"}</td>
-          <td>${esc(x.name)}</td>
-          <td>${esc(cat ? cat.name : "—")}</td>
-          <td>${money(x.price)}</td>
-          <td>${x.inStock ? "✅" : "❌"}</td>
-          <td class="row-actions">
-            <button class="btn btn-sm" data-action="product-edit" data-id="${x.id}">ویرایش</button>
-            <button class="btn btn-sm btn-danger" data-action="product-delete" data-id="${x.id}">حذف</button>
-          </td>
-        </tr>`;
-    })
-    .join("");
-  return `
-    <h2>محصولات</h2>
-    ${productForm(editing, d.categories)}
-    <div class="card table-wrap">
-      <table>
-        <thead><tr><th>عکس</th><th>نام</th><th>دسته</th><th>قیمت</th><th>موجود</th><th></th></tr></thead>
-        <tbody>${rows || `<tr><td colspan="6" class="empty">محصولی ثبت نشده است.</td></tr>`}</tbody>
-      </table>
-    </div>`;
+function productForm(p) {
+  const area = document.getElementById("form-area");
+  area.innerHTML = `
+    <section class="card">
+      <h2>${p ? "ویرایش محصول" : "محصول جدید"}</h2>
+      <form id="product-form">
+        <div class="form-row"><label>نام</label><input name="name" value="${esc(p ? p.name : "")}" required maxlength="200"></div>
+        <div class="form-row"><label>دسته‌بندی</label>
+          <select name="category">
+            <option value="">بدون دسته‌بندی</option>
+            ${state.data.categories.map((c) => `<option value="${esc(c.id)}" ${p && p.category === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
+          </select>
+        </div>
+        <div class="form-row"><label>قیمت (تومان)</label><input name="price" type="number" min="0" value="${p ? p.price : ""}" required></div>
+        <div class="form-row"><label>توضیحات</label><textarea name="description" rows="3" maxlength="2000">${esc(p ? p.description : "")}</textarea></div>
+        <div class="form-row"><label><input type="checkbox" name="inStock" ${!p || p.inStock ? "checked" : ""}> موجود در انبار</label></div>
+        <div class="form-row"><label>تصویر</label><input type="file" name="image" accept="image/*"></div>
+        <p class="error-text" id="product-error" hidden></p>
+        <div class="actions">
+          <button class="btn btn-primary" type="submit">ذخیره</button>
+          <button class="btn" type="button" id="cancel-product">انصراف</button>
+        </div>
+      </form>
+    </section>`;
+
+  document.getElementById("cancel-product").onclick = () => (area.innerHTML = "");
+  document.getElementById("product-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    f.set("inStock", e.target.inStock.checked ? "true" : "false");
+    try {
+      await adminApi(p ? `/products/${p.id}` : "/products", { method: p ? "PATCH" : "POST", form: f });
+      toast("محصول ذخیره شد.");
+      load();
+    } catch (ex) {
+      const err = document.getElementById("product-error");
+      err.textContent = ex.message;
+      err.hidden = false;
+    }
+  });
+}
+
+async function deleteItem(path, question) {
+  if (!confirm(question)) return;
+  try {
+    await adminApi(path, { method: "DELETE" });
+    toast("حذف شد.");
+    load();
+  } catch (e) {
+    toast(e.message, false);
+  }
 }
 
 // ---------- دسته‌بندی‌ها ----------
 
-function viewCategories(d) {
-  const rows = d.categories
-    .map(
-      (c) => `
-      <div class="cat-row">
-        <form data-form="cat-rename" data-id="${esc(c.id)}">
-          <input name="name" value="${esc(c.name)}" required>
-          <button class="btn btn-sm">ذخیره نام</button>
-        </form>
-        <button class="btn btn-sm btn-danger" data-action="cat-delete" data-id="${esc(c.id)}">حذف</button>
-      </div>`
-    )
-    .join("");
-  return `
-    <h2>دسته‌بندی‌ها</h2>
-    <div class="card">${rows || `<p class="empty">دسته‌بندی‌ای وجود ندارد.</p>`}</div>
+function renderCategories() {
+  const main = mainBox();
+  main.innerHTML = `
+    <h1>دسته‌بندی‌ها</h1>
+    <form id="cat-form" class="inline-form">
+      <input name="name" placeholder="نام دسته‌بندی جدید" maxlength="100" required>
+      <button class="btn btn-primary">افزودن</button>
+    </form>
     <div class="card">
-      <h3>افزودن دسته‌بندی</h3>
-      <form data-form="cat-add" class="inline-form">
-        <input name="name" placeholder="نام دسته‌بندی" required>
-        <button class="btn btn-primary">افزودن</button>
-      </form>
+      ${state.data.categories
+        .map(
+          (c) => `
+        <div class="cat-row">
+          <input class="inline-edit" data-id="${esc(c.id)}" value="${esc(c.name)}" maxlength="100">
+          <button class="btn btn-sm btn-danger" data-del="${esc(c.id)}">حذف</button>
+        </div>`
+        )
+        .join("") || `<p class="empty">دسته‌بندی‌ای وجود ندارد.</p>`}
     </div>`;
+
+  document.getElementById("cat-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await adminApi("/categories", { method: "POST", body: { name: e.target.name.value } });
+      toast("دسته‌بندی افزوده شد.");
+      load();
+    } catch (ex) {
+      toast(ex.message, false);
+    }
+  });
+  main.querySelectorAll(".inline-edit").forEach((input) => {
+    input.addEventListener("change", async () => {
+      try {
+        await adminApi(`/categories/${encodeURIComponent(input.dataset.id)}`, { method: "PATCH", body: { name: input.value } });
+        toast("ذخیره شد.");
+      } catch (ex) {
+        toast(ex.message, false);
+      }
+    });
+  });
+  main.querySelectorAll("[data-del]").forEach((b) => (b.onclick = () => deleteItem(`/categories/${encodeURIComponent(b.dataset.del)}`, "دسته‌بندی حذف شود؟")));
+}
+
+// ---------- اسلایدر ----------
+
+function renderSlides() {
+  const main = mainBox();
+  const slides = state.data.slides;
+  const targetOptions = [
+    { value: "none", label: "بدون لینک" },
+    ...state.data.categories.map((c) => ({ value: "c:" + c.id, label: "دسته‌بندی: " + c.name })),
+    ...state.data.products.map((p) => ({ value: "p:" + p.id, label: "محصول: " + p.name }))
+  ];
+  main.innerHTML = `
+    <div class="head-row" style="display:flex;justify-content:space-between;align-items:center">
+      <h1>اسلایدر</h1>
+      <button class="btn btn-primary" id="new-slide">افزودن اسلاید</button>
+    </div>
+    ${slides
+      .map(
+        (s, idx) => `
+      <div class="slide-admin" data-id="${s.id}">
+        <div class="slide-thumb">${s.image ? `<img src="${esc(s.image)}" alt="" class="thumb">` : ""}</div>
+        <div class="slide-info"><strong>${esc(s.title)}</strong><small>${esc(s.subtitle)}</small></div>
+        <div class="row-actions">
+          <button class="btn btn-sm" data-move="-1" ${idx === 0 ? "disabled" : ""}>▲</button>
+          <button class="btn btn-sm" data-move="1" ${idx === slides.length - 1 ? "disabled" : ""}>▼</button>
+          <button class="btn btn-sm" data-edit="${s.id}">ویرایش</button>
+          <button class="btn btn-sm btn-danger" data-del="${s.id}">حذف</button>
+        </div>
+      </div>`
+      )
+      .join("") || `<p class="empty">اسلایدی وجود ندارد.</p>`}
+    <div id="form-area"></div>`;
+
+  const currentTarget = (s) => (s.link ? (s.link.type === "product" ? "p:" : "c:") + s.link.value : "none");
+  document.getElementById("new-slide").onclick = () => slideForm(null, targetOptions, currentTarget);
+  main.querySelectorAll("[data-edit]").forEach((b) => (b.onclick = () => slideForm(slides.find((s) => s.id === b.dataset.edit), targetOptions, currentTarget)));
+  main.querySelectorAll("[data-del]").forEach((b) => (b.onclick = () => deleteItem(`/slides/${b.dataset.del}`, "اسلاید حذف شود؟")));
+  main.querySelectorAll("[data-move]").forEach((b) => {
+    b.onclick = async () => {
+      const card = b.closest("[data-id]");
+      const ids = slides.map((s) => s.id);
+      const i = ids.indexOf(card.dataset.id);
+      const j = i + Number(b.dataset.move);
+      [ids[i], ids[j]] = [ids[j], ids[i]];
+      try {
+        await adminApi("/slides-order", { method: "PUT", body: { ids } });
+        load();
+      } catch (ex) {
+        toast(ex.message, false);
+      }
+    };
+  });
+}
+
+function slideForm(s, targetOptions, currentTarget) {
+  const area = document.getElementById("form-area");
+  area.innerHTML = `
+    <section class="card">
+      <h2>${s ? "ویرایش اسلاید" : "اسلاید جدید"}</h2>
+      <form id="slide-form">
+        <div class="form-row"><label>عنوان</label><input name="title" value="${esc(s ? s.title : "")}" required maxlength="200"></div>
+        <div class="form-row"><label>متن کوتاه</label><input name="subtitle" value="${esc(s ? s.subtitle : "")}" maxlength="300"></div>
+        <div class="form-row"><label>لینک به</label>
+          <select name="target">
+            ${targetOptions.map((o) => `<option value="${esc(o.value)}" ${s && currentTarget(s) === o.value ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+          </select>
+        </div>
+        <div class="form-row"><label>تصویر</label><input type="file" name="image" accept="image/*"></div>
+        <p class="error-text" id="slide-error" hidden></p>
+        <div class="actions">
+          <button class="btn btn-primary" type="submit">ذخیره</button>
+          <button class="btn" type="button" id="cancel-slide">انصراف</button>
+        </div>
+      </form>
+    </section>`;
+
+  document.getElementById("cancel-slide").onclick = () => (area.innerHTML = "");
+  document.getElementById("slide-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await adminApi(s ? `/slides/${s.id}` : "/slides", { method: s ? "PATCH" : "POST", form: new FormData(e.target) });
+      toast("اسلاید ذخیره شد.");
+      load();
+    } catch (ex) {
+      const err = document.getElementById("slide-error");
+      err.textContent = ex.message;
+      err.hidden = false;
+    }
+  });
 }
 
 // ---------- نظرات ----------
 
-function viewReviews(d) {
-  const filters = [["pending", "در انتظار"], ["approved", "تأیید شده"], ["rejected", "رد شده"], ["all", "همه"]];
-  const chips = filters
-    .map(([k, l]) => `<button class="filter-chip ${reviewFilter === k ? "active" : ""}" data-action="rev-filter" data-id="${k}">${l}</button>`)
-    .join("");
+function renderReviews() {
+  const main = mainBox();
+  const f = state.reviewFilter;
+  const list = state.data.reviews;
+  main.innerHTML = `
+    <h1>نظرات کاربران</h1>
+    <div class="filters">
+      ${[["pending", "در انتظار"], ["approved", "تأیید شده"], ["rejected", "رد شده"], ["all", "همه"]]
+        .map(([k, l]) => `<button class="filter-chip ${f === k ? "active" : ""}" data-f="${k}">${l}</button>`)
+        .join("")}
+    </div>
+    ${list.length
+      ? list
+          .map((r) => {
+            const product = state.data.products.find((p) => p.id === r.productId);
+            return `
+          <div class="review-admin">
+            <div class="review-top">
+              <strong>${esc(r.userName)}</strong>
+              <span>${esc(product ? product.name : "محصول حذف‌شده")}</span>
+              <span>${"★".repeat(r.rating)}${"☆".repeat(5 - r.rating)}</span>
+              <span class="status s-${esc(r.status)}">${REVIEW_STATUS[r.status] || esc(r.status)}</span>
+            </div>
+            <p class="review-text">${esc(r.comment)}</p>
+            <small>${dateFa(r.date)}</small>
+            <div class="row-actions">
+              ${r.status !== "approved" ? `<button class="btn btn-sm" data-set="approved" data-id="${r.id}">تأیید</button>` : ""}
+              ${r.status !== "rejected" ? `<button class="btn btn-sm" data-set="rejected" data-id="${r.id}">رد</button>` : ""}
+              <button class="btn btn-sm btn-danger" data-del="${r.id}">حذف</button>
+            </div>
+          </div>`;
+          })
+          .join("")
+      : `<p class="empty">نظری در این بخش نیست.</p>`}`;
 
-  const cards = d.reviews.length
-    ? d.reviews
-        .map((r) => {
-          const p = d.products.find((x) => x.id === r.productId);
-          return `
-            <div class="card review-admin">
-              <div class="review-top">
-                <strong>${esc(p ? p.name : "محصول حذف‌شده")}</strong>
-                <span class="status s-${r.status}">${REVIEW_LABEL[r.status]}</span>
-              </div>
-              <p>${esc(r.userName)} — <span class="stars">${"★".repeat(r.rating)}${"☆".repeat(5 - r.rating)}</span> — ${fmtDate(r.date)}</p>
-              <p class="review-text">${esc(r.comment)}</p>
-              <div class="actions">
-                ${r.status !== "approved" ? `<button class="btn btn-sm btn-primary" data-action="rev-set" data-id="${r.id}" data-status="approved">تأیید</button>` : ""}
-                ${r.status !== "rejected" ? `<button class="btn btn-sm" data-action="rev-set" data-id="${r.id}" data-status="rejected">رد</button>` : ""}
-                <button class="btn btn-sm btn-danger" data-action="rev-delete" data-id="${r.id}">حذف</button>
-              </div>
-            </div>`;
-        })
-        .join("")
-    : `<p class="empty">موردی در این بخش نیست.</p>`;
-
-  return `<h2>نظرات محصولات</h2><div class="filters">${chips}</div>${cards}`;
-}
-
-// ---------- اسلایدرها ----------
-
-function slideTargetValue(s) {
-  if (!s.link) return "none";
-  return s.link.type === "product" ? `p:${s.link.value}` : `c:${s.link.value}`;
-}
-
-function slideForm(s, d) {
-  const current = s ? slideTargetValue(s) : "none";
-  const productOpts = d.products
-    .map((p) => `<option value="p:${p.id}" ${current === `p:${p.id}` ? "selected" : ""}>${esc(p.name)}</option>`)
-    .join("");
-  const catOpts = d.categories
-    .map((c) => `<option value="c:${esc(c.id)}" ${current === `c:${c.id}` ? "selected" : ""}>${esc(c.name)}</option>`)
-    .join("");
-  return `
-    <div class="card">
-      <h3>${s ? "ویرایش اسلاید" : "افزودن اسلاید جدید"}</h3>
-      <form data-form="slide" data-id="${s ? s.id : ""}">
-        <div class="grid2">
-          <div class="form-row"><label>عنوان</label><input name="title" required value="${esc(s ? s.title : "")}"></div>
-          <div class="form-row"><label>زیرعنوان</label><input name="subtitle" value="${esc(s ? s.subtitle || "" : "")}"></div>
-          <div class="form-row"><label>تصویر پس‌زمینه (حداکثر ۴ مگابایت)</label><input type="file" name="image" accept="image/*"></div>
-          <div class="form-row">
-            <label>وقتی کاربر روی اسلاید می‌زند به کجا برود؟</label>
-            <select name="target">
-              <option value="none" ${current === "none" ? "selected" : ""}>هیچ‌جا (بدون دکمه)</option>
-              <optgroup label="صفحه‌ی محصول">${productOpts}</optgroup>
-              <optgroup label="صفحه‌ی دسته‌بندی">${catOpts}</optgroup>
-            </select>
-          </div>
-        </div>
-        <div class="actions">
-          <button class="btn btn-primary">${s ? "ذخیره" : "افزودن اسلاید"}</button>
-          ${s ? `<button type="button" class="btn" data-action="slide-cancel">انصراف</button>` : ""}
-        </div>
-      </form>
-    </div>`;
-}
-
-function viewSlides(d) {
-  const editing = editSlideId ? d.slides.find((s) => s.id === editSlideId) : null;
-  const rows = d.slides
-    .map((s, i) => {
-      const url = fileUrl(s.image) || "images/tools-bg.jpg";
-      let target = "بدون لینک";
-      if (s.link && s.link.type === "product") {
-        const p = d.products.find((x) => x.id === s.link.value);
-        target = `محصول: ${esc(p ? p.name : "—")}`;
-      } else if (s.link) {
-        const c = d.categories.find((x) => x.id === s.link.value);
-        target = `دسته: ${esc(c ? c.name : "—")}`;
+  main.querySelectorAll("[data-f]").forEach((b) => {
+    b.onclick = () => {
+      state.reviewFilter = b.dataset.f;
+      load();
+    };
+  });
+  main.querySelectorAll("[data-set]").forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await adminApi(`/reviews/${b.dataset.id}`, { method: "PATCH", body: { status: b.dataset.set } });
+        toast("وضعیت نظر به‌روز شد.");
+        load();
+      } catch (ex) {
+        toast(ex.message, false);
       }
-      return `
-        <div class="card slide-admin">
-          <img class="slide-thumb" src="${url}" alt="">
-          <div class="slide-info">
-            <strong>${esc(s.title)}</strong>
-            <p class="hint">${esc(s.subtitle || "")}</p>
-            <p class="hint">مقصد: ${target}</p>
-          </div>
-          <div class="row-actions">
-            <button class="btn btn-sm" data-action="slide-move" data-id="${s.id}" data-dir="-1" ${i === 0 ? "disabled" : ""}>بالا</button>
-            <button class="btn btn-sm" data-action="slide-move" data-id="${s.id}" data-dir="1" ${i === d.slides.length - 1 ? "disabled" : ""}>پایین</button>
-            <button class="btn btn-sm" data-action="slide-edit" data-id="${s.id}">ویرایش</button>
-            <button class="btn btn-sm btn-danger" data-action="slide-delete" data-id="${s.id}">حذف</button>
-          </div>
-        </div>`;
-    })
-    .join("");
-  return `
-    <h2>اسلایدرهای صفحه‌ی اصلی</h2>
-    <p class="hint">ترتیب نمایش همین‌جاست. برای تغییر ترتیب از دکمه‌های بالا و پایین استفاده کنید.</p>
-    ${rows || `<p class="empty">اسلایدی وجود ندارد.</p>`}
-    ${slideForm(editing, d)}`;
+    };
+  });
+  main.querySelectorAll("[data-del]").forEach((b) => (b.onclick = () => deleteItem(`/reviews/${b.dataset.del}`, "نظر حذف شود؟")));
 }
 
 // ---------- چت ----------
 
-function viewChat(d) {
-  if (!d.convs.length) return `<h2>چت آنلاین</h2><p class="empty">هنوز پیامی دریافت نشده است.</p>`;
-
-  const list = d.convs
-    .map(
-      (c) => `
-        <button class="conv ${openConv === c.conv ? "active" : ""}" data-action="chat-open" data-id="${esc(c.conv)}">
-          <strong>${esc(c.userName)}</strong>
-          <span dir="ltr" class="hint">${esc(c.userPhone)}</span>
-          <small>${esc(c.lastText).slice(0, 45)}</small>
-        </button>`
-    )
-    .join("");
-
-  let detail = `<p class="hint">یک گفتگو را از سمت راست انتخاب کنید.</p>`;
-  if (openConv) {
-    const msgs = d.msgs
-      .map((m) => `<div class="msg msg-${m.from === "customer" ? "customer" : m.from === "admin" ? "admin" : "bot"}"><span>${esc(m.text)}</span></div>`)
-      .join("");
-    detail = `
-      <div class="chat-thread">${msgs}</div>
-      <form data-form="chat-reply" class="inline-form">
-        <input name="text" placeholder="پاسخ به مشتری..." required>
-        <button class="btn btn-primary">ارسال پاسخ</button>
-      </form>`;
-  }
-
-  return `
-    <h2>چت آنلاین</h2>
+function renderChat() {
+  const main = mainBox();
+  const convs = state.data.convs;
+  const msgs = state.data.msgs;
+  main.innerHTML = `
+    <h1>چت پشتیبانی</h1>
     <div class="chat-layout">
-      <div class="conv-list">${list}</div>
-      <div class="card">${detail}</div>
+      <div class="conv-list">
+        ${convs.length
+          ? convs
+              .map(
+                (c) => `
+          <button class="conv ${state.openConv === c.conv ? "active" : ""}" data-conv="${esc(c.conv)}">
+            <strong>${esc(c.userName)}</strong>
+            <small dir="ltr">${esc(c.userPhone)}</small>
+            <span>${esc(c.lastText.slice(0, 45))}</span>
+          </button>`
+              )
+              .join("")
+          : `<p class="empty">گفتگویی وجود ندارد.</p>`}
+      </div>
+      <div class="chat-thread">
+        ${
+          state.openConv
+            ? `<div class="msg-box">
+                ${msgs.map((m) => `<div class="msg msg-${esc(m.from)}"><span>${esc(m.text)}</span></div>`).join("")}
+               </div>
+               <form id="reply-form" class="inline-form">
+                 <input name="text" placeholder="پاسخ خود را بنویسید..." maxlength="1000" required>
+                 <button class="btn btn-primary">ارسال</button>
+               </form>`
+            : `<p class="empty">یک گفتگو را انتخاب کنید.</p>`
+        }
+      </div>
     </div>`;
+
+  main.querySelectorAll("[data-conv]").forEach((b) => {
+    b.onclick = () => {
+      state.openConv = b.dataset.conv;
+      load();
+    };
+  });
+  const box = main.querySelector(".msg-box");
+  if (box) box.scrollTop = box.scrollHeight;
+
+  const reply = document.getElementById("reply-form");
+  if (reply) {
+    reply.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        await adminApi(`/chat/${encodeURIComponent(state.openConv)}`, { method: "POST", body: { text: e.target.text.value } });
+        load();
+      } catch (ex) {
+        toast(ex.message, false);
+      }
+    });
+  }
+}
+
+// ---------- کاربران ----------
+
+function renderUsers() {
+  const main = mainBox();
+  main.innerHTML = `
+    <h1>کاربران</h1>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>نام</th><th>موبایل</th><th>سفارش</th><th>نظر</th><th>آخرین ورود</th><th></th></tr></thead>
+        <tbody>
+          ${state.data.users.length
+            ? state.data.users
+                .map(
+                  (u) => `
+              <tr>
+                <td>${esc(u.name)}</td>
+                <td dir="ltr">${esc(u.phone)}</td>
+                <td>${fa(u.orderCount)}</td>
+                <td>${fa(u.reviewCount)}</td>
+                <td>${dateFa(u.lastLogin)}</td>
+                <td class="row-actions"><button class="btn btn-sm btn-danger" data-del="${u.id}">حذف</button></td>
+              </tr>`
+                )
+                .join("")
+            : `<tr><td colspan="6" class="empty">کاربری ثبت نشده است.</td></tr>`}
+        </tbody>
+      </table>
+    </div>`;
+
+  main.querySelectorAll("[data-del]").forEach((b) => (b.onclick = () => deleteItem(`/users/${b.dataset.del}`, "این کاربر حذف شود؟ سفارش‌های او حفظ می‌شوند.")));
 }
 
 // ---------- فضای ذخیره‌سازی ----------
 
-function viewStorage(d) {
-  const s = d.storage;
-  const rows = s.files
-    .map((f) => {
-      return `
-        <tr>
-          <td dir="ltr">${esc(f.path)}</td>
-          <td>${esc(f.kind)}</td>
-          <td>${fmtSize(f.size)}</td>
-          <td>${f.inUse ? "در استفاده" : "بلااستفاده"}</td>
-        </tr>`;
-    })
-    .join("");
-
-  return `
-    <h2>فضای ذخیره‌سازی فایل‌ها</h2>
+function renderStorage() {
+  const main = mainBox();
+  const s = state.data.storage;
+  main.innerHTML = `
+    <h1>فضای ذخیره‌سازی</h1>
     <div class="card">
-      <p>تعداد فایل‌ها: <strong>${s.files.length}</strong> — حجم کل: <strong>${fmtSize(s.totalSize)}</strong></p>
-      <p>فایل‌های بلااستفاده: <strong>${s.unusedCount}</strong></p>
-      <div class="actions">
-        <button class="btn btn-danger" data-action="storage-clean" ${s.unusedCount ? "" : "disabled"}>حذف فایل‌های بلااستفاده</button>
-      </div>
-      <p class="hint">رسیدهای سفارش را می‌توانید از بخش «سفارش‌ها» تک‌تک حذف کنید.</p>
+      <p>تعداد فایل: ${fa(s.files.length)} | حجم کل: ${mb(s.totalSize)} | بلااستفاده: ${fa(s.unusedCount)}</p>
+      <button class="btn btn-primary" id="cleanup">پاک‌سازی فایل‌های بلااستفاده</button>
     </div>
-    <div class="card table-wrap">
+    <div class="table-wrap">
       <table>
-        <thead><tr><th>مسیر فایل</th><th>نوع</th><th>حجم</th><th>وضعیت</th></tr></thead>
-        <tbody>${rows || `<tr><td colspan="4" class="empty">فایلی ذخیره نشده است.</td></tr>`}</tbody>
+        <thead><tr><th>فایل</th><th>نوع</th><th>حجم</th><th>تاریخ</th><th>وضعیت</th></tr></thead>
+        <tbody>
+          ${s.files
+            .map(
+              (f) => `
+            <tr>
+              <td><a href="${esc(f.path)}" target="_blank" dir="ltr">${esc(f.path.split("/").pop())}</a></td>
+              <td>${esc(f.kind)}</td>
+              <td>${mb(f.size)}</td>
+              <td>${dateFa(f.createdAt)}</td>
+              <td><span class="status ${f.inUse ? "s-confirmed" : "s-rejected"}">${f.inUse ? "در استفاده" : "بلااستفاده"}</span></td>
+            </tr>`
+            )
+            .join("") || `<tr><td colspan="5" class="empty">فایلی وجود ندارد.</td></tr>`}
+        </tbody>
       </table>
     </div>`;
+
+  document.getElementById("cleanup").onclick = async () => {
+    if (!confirm("فایل‌های بلااستفاده حذف شوند؟")) return;
+    try {
+      const r = await adminApi("/storage/cleanup", { method: "POST" });
+      toast(`${fa(r.removed)} فایل حذف شد.`);
+      load();
+    } catch (e) {
+      toast(e.message, false);
+    }
+  };
 }
 
-// ---------- تنظیمات ----------
+// ---------- تنظیمات فروشگاه ----------
 
-function viewSettings(d) {
-  const st = d.settings;
-  const hours = (st.hours || []).map((h) => `${h.label} | ${h.time}`).join("\n");
+function renderSettings() {
+  const main = mainBox();
+  const st = state.data.settings || {};
   const bank = st.bank || {};
+  const hours = (st.hours || []).map((h) => `${h.label} | ${h.time}`).join("\n");
   const notes = (st.paymentNotes || []).join("\n");
-  return `
-    <h2>تنظیمات فروشگاه</h2>
-    <div class="card">
-      <form data-form="settings">
-        <div class="grid2">
-          <div class="form-row"><label>نام فروشگاه</label><input name="name" value="${esc(st.name)}"></div>
-          <div class="form-row"><label>زیرعنوان</label><input name="subtitle" value="${esc(st.subtitle)}"></div>
-          <div class="form-row"><label>شماره تلفن</label><input name="phone" dir="ltr" value="${esc(st.phone)}"></div>
-          <div class="form-row"><label>عکس مغازه (حداکثر ۴ مگابایت، جداگانه ذخیره می‌شود)</label><input type="file" name="photo" accept="image/*"></div>
-        </div>
-        <div class="form-row"><label>آدرس</label><input name="address" value="${esc(st.address)}"></div>
-        <div class="form-row">
-          <label>ساعت کاری (هر خط به شکل «عنوان | ساعت»)</label>
-          <textarea name="hours" rows="3">${esc(hours)}</textarea>
-        </div>
 
-        <h3>اطلاعات کارت به کارت</h3>
-        <div class="grid2">
-          <div class="form-row"><label>نام بانک</label><input name="bankName" value="${esc(bank.bankName)}"></div>
-          <div class="form-row"><label>شماره کارت</label><input name="cardNumber" dir="ltr" value="${esc(bank.cardNumber)}"></div>
-          <div class="form-row"><label>نام صاحب کارت</label><input name="holder" value="${esc(bank.holder)}"></div>
-        </div>
-        <div class="form-row">
-          <label>نکات پرداخت برای مشتری (هر خط یک نکته)</label>
-          <textarea name="paymentNotes" rows="7">${esc(notes)}</textarea>
-        </div>
-        <div class="actions"><button class="btn btn-primary">ذخیره تنظیمات</button></div>
+  main.innerHTML = `
+    <h1>تنظیمات فروشگاه</h1>
+    <div class="grid2">
+      <section class="card">
+        <h2>اطلاعات فروشگاه</h2>
+        <form id="shop-form">
+          <div class="form-row"><label>نام فروشگاه</label><input name="name" value="${esc(st.name || "")}" maxlength="100"></div>
+          <div class="form-row"><label>زیرعنوان</label><input name="subtitle" value="${esc(st.subtitle || "")}" maxlength="200"></div>
+          <div class="form-row"><label>تلفن</label><input name="phone" dir="ltr" value="${esc(st.phone || "")}" maxlength="20"></div>
+          <div class="form-row"><label>آدرس</label><textarea name="address" rows="2" maxlength="300">${esc(st.address || "")}</textarea></div>
+          <div class="form-row"><label>ساعت کاری (هر خط: برچسب | ساعت)</label><textarea name="hours" rows="3">${esc(hours)}</textarea></div>
+          <button class="btn btn-primary" type="submit">ذخیره اطلاعات</button>
+        </form>
+      </section>
+
+      <section class="card">
+        <h2>عکس مغازه</h2>
+        ${st.photo ? `<img class="thumb" src="${esc(st.photo)}" alt="" style="width:160px;height:auto">` : `<p class="hint">عکسی ثبت نشده است.</p>`}
+        <form id="photo-form">
+          <div class="form-row"><input type="file" name="photo" accept="image/*" required></div>
+          <button class="btn" type="submit">آپلود عکس</button>
+        </form>
+      </section>
+    </div>
+
+    <section class="card danger-zone">
+      <h2>اطلاعات کارت‌به‌کارت (فقط برای سفارش‌های قدیمی)</h2>
+      <p class="hint">این بخش تا پایان پرداخت سفارش‌های قدیمی نگه داشته می‌شود. سفارش‌های جدید از درگاه پرداخت می‌شوند.</p>
+      <form id="bank-form">
+        <div class="form-row"><label>نام بانک</label><input name="bankName" value="${esc(bank.bankName || "")}" maxlength="100"></div>
+        <div class="form-row"><label>شماره کارت</label><input name="cardNumber" dir="ltr" value="${esc(bank.cardNumber || "")}" maxlength="30"></div>
+        <div class="form-row"><label>نام صاحب کارت</label><input name="holder" value="${esc(bank.holder || "")}" maxlength="100"></div>
+        <div class="form-row"><label>نکات پرداخت (هر خط یک نکته)</label><textarea name="paymentNotes" rows="2">${esc(notes)}</textarea></div>
+        <button class="btn" type="submit">ذخیره</button>
       </form>
-    </div>`;
+    </section>`;
+
+  document.getElementById("shop-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const hoursList = String(f.get("hours") || "")
+      .split("\n")
+      .map((line) => line.split("|").map((x) => x.trim()))
+      .filter((p) => p[0] && p[1])
+      .map(([label, time]) => ({ label, time }));
+    try {
+      await adminApi("/settings", {
+        method: "PATCH",
+        body: { name: f.get("name"), subtitle: f.get("subtitle"), phone: f.get("phone"), address: f.get("address"), hours: hoursList }
+      });
+      toast("اطلاعات فروشگاه ذخیره شد.");
+    } catch (ex) {
+      toast(ex.message, false);
+    }
+  });
+
+  document.getElementById("photo-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await adminApi("/settings/photo", { method: "POST", form: new FormData(e.target) });
+      toast("عکس ذخیره شد.");
+      load();
+    } catch (ex) {
+      toast(ex.message, false);
+    }
+  });
+
+  document.getElementById("bank-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    try {
+      await adminApi("/settings", {
+        method: "PATCH",
+        body: {
+          bank: { bankName: f.get("bankName"), cardNumber: f.get("cardNumber"), holder: f.get("holder") },
+          paymentNotes: String(f.get("paymentNotes") || "").split("\n").map((x) => x.trim()).filter(Boolean)
+        }
+      });
+      toast("اطلاعات کارت ذخیره شد.");
+    } catch (ex) {
+      toast(ex.message, false);
+    }
+  });
 }
 
-// ---------- رویدادهای کلیک ----------
+// ---------- راه‌اندازی ----------
 
-root.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-action],[data-tab]");
-  if (!t) return;
-
-  try {
-    if (t.dataset.tab) {
-      tab = t.dataset.tab;
-      openOrder = null;
-      editProductId = null;
-      editSlideId = null;
-      openConv = null;
-      return render();
-    }
-
-    const id = t.dataset.id;
-    switch (t.dataset.action) {
-      case "logout":
-        clearToken(true);
-        return login();
-
-      case "order-open":
-        openOrder = openOrder === id ? null : id;
-        return render();
-
-      case "order-confirm":
-        await adminApi(`/orders/${encodeURIComponent(id)}/confirm`, { method: "POST" });
-        openOrder = id;
-        return render();
-
-      case "order-reject":
-        if (!confirm("این سفارش رد شود؟")) return;
-        await adminApi(`/orders/${encodeURIComponent(id)}/reject`, { method: "POST" });
-        return render();
-
-      case "receipt-delete":
-        if (!confirm("فیش این سفارش از حافظه حذف شود؟")) return;
-        await adminApi(`/orders/${encodeURIComponent(id)}/receipt`, { method: "DELETE" });
-        return render();
-
-      case "copy":
-        return navigator.clipboard.writeText(t.dataset.text).then(
-          () => alert("پیام کپی شد."),
-          () => alert("کپی انجام نشد.")
-        );
-
-      case "user-delete":
-        if (!confirm("این کاربر حذف شود؟ (سفارش‌ها و نظرات او باقی می‌مانند)")) return;
-        await adminApi(`/users/${encodeURIComponent(id)}`, { method: "DELETE" });
-        return render();
-
-      case "product-edit":
-        editProductId = Number(id);
-        tab = "products";
-        return render();
-
-      case "product-cancel":
-        editProductId = null;
-        return render();
-
-      case "product-delete":
-        if (!confirm("این محصول حذف شود؟")) return;
-        await adminApi(`/products/${id}`, { method: "DELETE" });
-        editProductId = null;
-        return render();
-
-      case "cat-delete":
-        if (!confirm("این دسته‌بندی حذف شود؟")) return;
-        await adminApi(`/categories/${encodeURIComponent(id)}`, { method: "DELETE" });
-        return render();
-
-      case "rev-filter":
-        reviewFilter = id;
-        return render();
-
-      case "rev-set":
-        await adminApi(`/reviews/${encodeURIComponent(id)}`, { method: "PATCH", body: { status: t.dataset.status } });
-        return render();
-
-      case "rev-delete":
-        if (!confirm("این نظر حذف شود؟")) return;
-        await adminApi(`/reviews/${encodeURIComponent(id)}`, { method: "DELETE" });
-        return render();
-
-      case "slide-edit":
-        editSlideId = id;
-        return render();
-
-      case "slide-cancel":
-        editSlideId = null;
-        return render();
-
-      case "slide-move": {
-        const slides = (await adminApi("/slides")).map((s) => s.id);
-        const i = slides.indexOf(id);
-        const j = i + Number(t.dataset.dir);
-        if (i > -1 && j >= 0 && j < slides.length) {
-          [slides[i], slides[j]] = [slides[j], slides[i]];
-          await adminApi("/slides-order", { method: "PUT", body: { ids: slides } });
-        }
-        return render();
-      }
-
-      case "slide-delete":
-        if (!confirm("این اسلاید حذف شود؟")) return;
-        await adminApi(`/slides/${encodeURIComponent(id)}`, { method: "DELETE" });
-        if (editSlideId === id) editSlideId = null;
-        return render();
-
-      case "chat-open":
-        openConv = id;
-        return render();
-
-      case "storage-clean":
-        if (!confirm("همه‌ی فایل‌های بلااستفاده حذف شوند؟")) return;
-        await adminApi("/storage/cleanup", { method: "POST" });
-        alert("فایل‌های بلااستفاده حذف شدند.");
-        return render();
-    }
-  } catch (err) {
-    alert(err.message);
+document.addEventListener("DOMContentLoaded", () => {
+  if (!adminGetToken()) {
+    renderLogin();
+    return;
   }
-});
 
-// ---------- ارسال فرم‌ها ----------
-
-root.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const f = e.target;
-  const fd = new FormData(f);
-
-  try {
-    switch (f.dataset.form) {
-      case "login": {
-        const err = document.getElementById("login-error");
-        try {
-          const r = await api("/admin/login", {
-            method: "POST",
-            body: { username: fd.get("user"), password: fd.get("pass") },
-            auth: false
-          });
-          setToken(r.token, true);
-          return shell();
-        } catch (ex) {
-          err.textContent = ex.message;
-          err.hidden = false;
-          return;
-        }
-      }
-
-      case "product": {
-        const form = new FormData();
-        form.append("name", String(fd.get("name") || "").trim());
-        form.append("category", String(fd.get("category") || ""));
-        form.append("price", String(fd.get("price") || ""));
-        form.append("description", String(fd.get("description") || ""));
-        form.append("inStock", f.elements.inStock.checked ? "true" : "false");
-        const image = fd.get("image");
-        if (image && image.size > 0) form.append("image", image);
-
-        const id = f.dataset.id;
-        if (id) await adminApi(`/products/${id}`, { method: "PATCH", form });
-        else await adminApi("/products", { method: "POST", form });
-        editProductId = null;
-        return render();
-      }
-
-      case "cat-add": {
-        const name = String(fd.get("name") || "").trim();
-        if (!name) return;
-        await adminApi("/categories", { method: "POST", body: { name } });
-        return render();
-      }
-
-      case "cat-rename": {
-        const name = String(fd.get("name") || "").trim();
-        if (!name) return;
-        await adminApi(`/categories/${encodeURIComponent(f.dataset.id)}`, { method: "PATCH", body: { name } });
-        return render();
-      }
-
-      case "slide": {
-        const form = new FormData();
-        form.append("title", String(fd.get("title") || "").trim());
-        form.append("subtitle", String(fd.get("subtitle") || ""));
-        form.append("target", String(fd.get("target") || "none"));
-        const image = fd.get("image");
-        if (image && image.size > 0) form.append("image", image);
-
-        const id = f.dataset.id;
-        if (id) await adminApi(`/slides/${encodeURIComponent(id)}`, { method: "PATCH", form });
-        else await adminApi("/slides", { method: "POST", form });
-        editSlideId = null;
-        return render();
-      }
-
-      case "settings": {
-        const photo = fd.get("photo");
-        if (photo && photo.size > 0) {
-          const up = new FormData();
-          up.append("photo", photo);
-          await adminApi("/settings/photo", { method: "POST", form: up });
-        }
-        const hours = String(fd.get("hours") || "")
-          .split("\n")
-          .map((line) => {
-            const [label, time] = line.split("|");
-            return { label: (label || "").trim(), time: (time || "").trim() };
-          })
-          .filter((h) => h.label && h.time);
-        const paymentNotes = String(fd.get("paymentNotes") || "")
-          .split("\n")
-          .map((s) => s.trim())
-          .filter(Boolean);
-        await adminApi("/settings", {
-          method: "PATCH",
-          body: {
-            name: fd.get("name"),
-            subtitle: fd.get("subtitle"),
-            phone: fd.get("phone"),
-            address: fd.get("address"),
-            hours,
-            bank: {
-              bankName: fd.get("bankName"),
-              cardNumber: fd.get("cardNumber"),
-              holder: fd.get("holder")
-            },
-            paymentNotes
-          }
-        });
-        alert("تنظیمات ذخیره شد.");
-        return render();
-      }
-
-      case "chat-reply": {
-        const text = String(fd.get("text") || "").trim();
-        if (!text || !openConv) return;
-        await adminApi(`/chat/${encodeURIComponent(openConv)}`, { method: "POST", body: { text } });
-        return render();
-      }
+  // یک‌بار برای کل پنل: کلیک روی تب‌ها و خروج
+  root.addEventListener("click", (e) => {
+    const tabBtn = e.target.closest("button[data-tab]");
+    if (tabBtn) {
+      state.tab = tabBtn.dataset.tab;
+      state.openOrder = null;
+      state.openConv = null;
+      shell();
+      load();
+      return;
     }
-  } catch (err) {
-    alert(err.message);
-  }
-});
+    if (e.target.id === "logout") logoutAdmin();
+  });
 
-// ---------- شروع ----------
-
-document.addEventListener("DOMContentLoaded", async () => {
-  await initDb();
-  if (getToken(true)) shell();
-  else login();
+  shell();
+  load();
 });

@@ -1,4 +1,3 @@
-// مسیرهای پنل ادمین (زیر /api/admin). به جز ورود، همه‌ی مسیرها نیاز به توکن ادمین دارند.
 const bcrypt = require("bcryptjs");
 const express = require("express");
 const db = require("../db");
@@ -30,7 +29,7 @@ router.post(
   })
 );
 
-// از این به بعد همه‌ی مسیرهای /api/admin نیاز به توکن ادمین دارند
+// از این به بعد همه‌ی مسیرها نیاز به توکن ادمین دارند
 router.use(requireRole("admin"));
 
 // ---------- سفارش‌ها ----------
@@ -39,24 +38,42 @@ router.get("/orders", (req, res) => {
   res.json(rows.map(orderJson));
 });
 
+// تأیید دستی فقط برای سفارش‌های کارت‌به‌کارتی قدیمی که فیش دارند
 router.post("/orders/:id/confirm", (req, res) => {
   const order = db.prepare("SELECT * FROM orders WHERE id = ?").get(req.params.id);
   if (!order) throw new HttpError(404, "سفارش پیدا نشد.");
-  db.prepare("UPDATE orders SET status = 'confirmed', confirmed_at = ? WHERE id = ?").run(now(), order.id);
+  if (order.payment_method !== "card") {
+    throw new HttpError(400, "پرداخت این سفارش از درگاه انجام می‌شود و تأیید دستی ندارد.");
+  }
+  if (order.status !== "receipt_submitted") {
+    throw new HttpError(400, "فقط سفارش‌هایی که فیش دارند قابل تأیید هستند.");
+  }
+  const t = now();
+  db.prepare("UPDATE orders SET status = 'confirmed', payment_status = 'paid', confirmed_at = ?, paid_at = ? WHERE id = ?").run(
+    t,
+    t,
+    order.id
+  );
   res.json(orderJson(db.prepare("SELECT * FROM orders WHERE id = ?").get(order.id)));
 });
 
+// رد دستی: سفارش تأییدشده قابل رد شدن نیست
 router.post("/orders/:id/reject", (req, res) => {
   const order = db.prepare("SELECT * FROM orders WHERE id = ?").get(req.params.id);
   if (!order) throw new HttpError(404, "سفارش پیدا نشد.");
+  if (order.status === "confirmed") throw new HttpError(400, "سفارش تأییدشده قابل رد شدن نیست.");
+  if (order.payment_method !== "card") {
+    throw new HttpError(400, "سفارش‌های درگاهی به‌صورت خودکار مدیریت می‌شوند.");
+  }
   db.prepare("UPDATE orders SET status = 'rejected' WHERE id = ?").run(order.id);
   res.json(orderJson(db.prepare("SELECT * FROM orders WHERE id = ?").get(order.id)));
 });
 
-// حذف فیش از حافظه؛ سفارش باقی می‌ماند
+// حذف فیش فقط برای سفارش‌های کارت‌به‌کارتی تأییدنشده
 router.delete("/orders/:id/receipt", (req, res) => {
   const order = db.prepare("SELECT * FROM orders WHERE id = ?").get(req.params.id);
   if (!order) throw new HttpError(404, "سفارش پیدا نشد.");
+  if (order.status === "confirmed") throw new HttpError(400, "رسید سفارش تأییدشده قابل حذف نیست.");
   removeUpload(order.receipt);
   const status = order.status === "receipt_submitted" ? "awaiting_receipt" : order.status;
   db.prepare("UPDATE orders SET receipt = NULL, receipt_mime = NULL, receipt_at = NULL, status = ? WHERE id = ?").run(
@@ -78,7 +95,6 @@ router.get("/users", (req, res) => {
   );
 });
 
-// حذف کاربر؛ سفارش‌ها و نظرات او باقی می‌مانند (شناسه‌ی کاربر خالی می‌شود)
 router.delete("/users/:id", (req, res) => {
   const info = db.prepare("DELETE FROM users WHERE id = ?").run(req.params.id);
   if (!info.changes) throw new HttpError(404, "کاربر پیدا نشد.");
@@ -154,7 +170,7 @@ router.get("/categories", (req, res) => {
 router.post("/categories", (req, res) => {
   const name = cleanText(req.body.name, 100);
   if (!name) throw new HttpError(400, "نام دسته‌بندی را وارد کنید.");
-  const id = "cat-" + Date.now().toString(36);
+  const id = randomId("cat");
   const pos = db.prepare("SELECT COALESCE(MAX(position), -1) + 1 AS p FROM categories").get().p;
   db.prepare("INSERT INTO categories (id, name, position) VALUES (?, ?, ?)").run(id, name, pos);
   res.status(201).json({ id, name });
@@ -178,7 +194,6 @@ router.delete("/categories/:id", (req, res) => {
 });
 
 // ---------- اسلایدرها ----------
-// مقصد اسلاید: {type:"product", value:id} یا {type:"category", value:catId} یا null
 function slideFields(body, existing) {
   const title = cleanText(body.title, 200) || (existing && existing.title);
   if (!title) throw new HttpError(400, "عنوان اسلاید را وارد کنید.");
@@ -187,14 +202,19 @@ function slideFields(body, existing) {
   let target = "none";
   if (body.target !== undefined) target = String(body.target);
   else if (existing && existing.link_type) target = (existing.link_type === "product" ? "p:" : "c:") + existing.link_value;
+
   if (target.startsWith("p:")) {
     linkType = "product";
     linkValue = String(Number(target.slice(2)));
-    if (!db.prepare("SELECT 1 FROM products WHERE id = ?").get(Number(linkValue))) throw new HttpError(400, "محصول مقصد نامعتبر است.");
+    if (!db.prepare("SELECT 1 FROM products WHERE id = ?").get(Number(linkValue))) {
+      throw new HttpError(400, "محصول مقصد نامعتبر است.");
+    }
   } else if (target.startsWith("c:")) {
     linkType = "category";
     linkValue = target.slice(2);
-    if (!db.prepare("SELECT 1 FROM categories WHERE id = ?").get(linkValue)) throw new HttpError(400, "دسته‌بندی مقصد نامعتبر است.");
+    if (!db.prepare("SELECT 1 FROM categories WHERE id = ?").get(linkValue)) {
+      throw new HttpError(400, "دسته‌بندی مقصد نامعتبر است.");
+    }
   }
   return {
     title,
@@ -247,7 +267,6 @@ router.delete("/slides/:id", (req, res) => {
   res.json({ ok: true });
 });
 
-// ترتیب جدید اسلایدها: { ids: [...] }
 router.put("/slides-order", (req, res) => {
   const ids = Array.isArray(req.body.ids) ? req.body.ids : [];
   const update = db.prepare("UPDATE slides SET position = ? WHERE id = ?");
@@ -258,9 +277,10 @@ router.put("/slides-order", (req, res) => {
 // ---------- نظرات ----------
 router.get("/reviews", (req, res) => {
   const status = req.query.status;
-  const rows = status && status !== "all"
-    ? db.prepare("SELECT * FROM reviews WHERE status = ? ORDER BY created_at DESC").all(status)
-    : db.prepare("SELECT * FROM reviews ORDER BY created_at DESC").all();
+  const rows =
+    status && status !== "all"
+      ? db.prepare("SELECT * FROM reviews WHERE status = ? ORDER BY created_at DESC").all(status)
+      : db.prepare("SELECT * FROM reviews ORDER BY created_at DESC").all();
   res.json(rows.map(reviewJson));
 });
 
@@ -281,9 +301,7 @@ router.delete("/reviews/:id", (req, res) => {
 // ---------- چت ----------
 router.get("/chat", (req, res) => {
   const convs = db
-    .prepare(
-      `SELECT c.conv, MAX(c.id) AS last_id FROM chat_messages c GROUP BY c.conv ORDER BY last_id DESC`
-    )
+    .prepare("SELECT c.conv, MAX(c.id) AS last_id FROM chat_messages c GROUP BY c.conv ORDER BY last_id DESC")
     .all()
     .map((row) => {
       const last = db.prepare("SELECT * FROM chat_messages WHERE id = ?").get(row.last_id);
@@ -366,14 +384,17 @@ function usedUploads() {
 
 router.get("/storage", (req, res) => {
   const used = usedUploads();
-  const files = db.prepare("SELECT * FROM files ORDER BY created_at DESC").all().map((f) => ({
-    path: f.path,
-    kind: f.kind,
-    size: f.size,
-    mime: f.mime,
-    createdAt: f.created_at,
-    inUse: used.has(f.path)
-  }));
+  const files = db
+    .prepare("SELECT * FROM files ORDER BY created_at DESC")
+    .all()
+    .map((f) => ({
+      path: f.path,
+      kind: f.kind,
+      size: f.size,
+      mime: f.mime,
+      createdAt: f.created_at,
+      inUse: used.has(f.path)
+    }));
   res.json({
     files,
     totalSize: files.reduce((s, f) => s + f.size, 0),
@@ -381,7 +402,6 @@ router.get("/storage", (req, res) => {
   });
 });
 
-// حذف همه‌ی فایل‌های بلااستفاده
 router.post("/storage/cleanup", (req, res) => {
   const used = usedUploads();
   const unused = db.prepare("SELECT path FROM files").all().filter((f) => !used.has(f.path));
