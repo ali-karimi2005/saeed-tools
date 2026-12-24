@@ -1,109 +1,78 @@
-# saeed tools — سایت کامل (فرانت + بک‌اند)
+# saeed tools
 
-فرانت در پوشه‌ی `public` و بک‌اند در پوشه‌ی `src` قرار دارد. هر دو با یک سرور اجرا می‌شوند.
+فروشگاه اینترنتی ابزار (بندرعباس) با پرداخت آنلاین زرین‌پال و پنل مدیریت.
 
-## راه‌اندازی در VS Code
+## پیش‌نیازها
 
-1. پوشه‌ی `saeed-tools-backend` را در VS Code باز کن.
-2. ترمینال را باز کن و دستورها را اجرا کن:
+- Node.js نسخه ۲۲.۵ یا بالاتر (برای `node:sqlite`)
+- یک شناسه پذیرنده (Merchant ID) از زرین‌پال
 
-```bash
+## نصب و اجرا
+
+```
 npm install
+node src/server.js
 ```
 
-3. فایل `.env.example` را کپی کن و نامش را `.env` بگذار. مقادیر را تغییر بده:
-   - `JWT_SECRET`: یک رشته‌ی طولانی و تصادفی
-   - `ADMIN_USERNAME` و `ADMIN_PASSWORD`: مشخصات ورود پنل ادمین
-4. سرور را اجرا کن:
+سپس در مرورگر:
+- سایت: `http://localhost:3000`
+- پنل مدیریت: `http://localhost:3000/admin.html`
 
-```bash
-npm run dev
+## تنظیمات محیطی (`.env`)
+
+یک فایل `.env` در ریشه‌ی پروژه بساز (از `.env.example` کپی کن) و مقادیر را پر کن:
+
+| متغیر | توضیح |
+|---|---|
+| `JWT_SECRET` | کلید امضای توکن. حداقل ۳۲ کاراکتر تصادفی. |
+| `ADMIN_USERNAME` | نام کاربری مدیر. |
+| `ADMIN_PASSWORD` | رمز مدیر. حداقل ۱۲ کاراکتر. |
+| `FRONTEND_ORIGINS` | دامنه‌های مجاز برای CORS، با کاما جدا شوند. |
+| `PUBLIC_BASE_URL` | آدرس عمومی سایت، برای بازگشت از درگاه. مثل `https://saeestools.ir`. |
+| `ZARINPAL_MERCHANT_ID` | شناسه‌ی پذیرنده‌ی زرین‌پال. |
+| `ZARINPAL_SANDBOX` | `true` برای تست، `false` برای حالت واقعی. |
+| `DATA_DIR` | مسیر پوشه‌ی دیتابیس و فایل‌های آپلودی. بیرون از ریپو باشد. |
+
+**هشدار:** فایل `.env` را هرگز در گیت commit نکن. `data/` و `uploads/` هم نباید وارد گیت شوند.
+
+## ساختار پروژه
+
+```
+public/          فایل‌های فرانت (HTML، CSS، JS)
+src/
+  server.js      راه‌اندازی سرور و محدودیت نرخ
+  config.js      خواندن تنظیمات از .env
+  db.js          اتصال SQLite و مایگریشن امن
+  models.js      تبدیل ردیف‌های دیتابیس به JSON
+  auth.js        توکن JWT و کنترل دسترسی
+  utils.js       ابزارهای کمکی
+  zarinpal.js    ارتباط با API درگاه زرین‌پال
+  routes/
+    public.js    مسیرهای عمومی (محصولات، ثبت‌نام، ورود)
+    user.js      مسیرهای کاربر (سفارش، پرداخت، چت، نظر)
+    admin.js     مسیرهای مدیریت
 ```
 
-سایت: http://localhost:3000
-API: http://localhost:3000/api/health
+## جریان پرداخت آنلاین
 
-نیازی به Live Server نیست؛ همه‌چیز از همان آدرس بالا باز می‌شود.
+1. کاربر سفارش ثبت می‌کند و وضعیت سفارش `awaiting_payment` می‌شود.
+2. سرور از زرین‌پال `authority` می‌گیرد و کاربر به صفحه‌ی پرداخت منتقل می‌شود.
+3. بعد از پرداخت، زرین‌پال کاربر را به `/api/payment/callback` برمی‌گرداند.
+4. سرور تراکنش را **با API زرین‌پال تأیید** می‌کند و فقط بعد از تأیید، سفارش پرداخت‌شده ثبت می‌شود.
 
-## ساختار
+بازگشت کاربر به سایت به‌تنهایی به معنی پرداخت موفق نیست.
 
-- `src/server.js` نقطه‌ی ورود، امنیت (helmet، CORS، محدودیت تلاش ورود)
-- `src/db.js` جدول‌های SQLite (فایل دیتابیس در `data/app.db` ساخته می‌شود)
-- `src/seed.js` داده‌ی اولیه: دسته‌ها، محصولات، اسلایدها و تنظیمات
-- `src/routes/public.js` مسیرهای عمومی و ثبت‌نام/ورود کاربر
-- `src/routes/user.js` حساب کاربری، سفارش، فیش، نظر و چت (نیاز به ورود)
-- `src/routes/admin.js` پنل ادمین (نیاز به ورود ادمین)
-- `uploads/` فایل‌های آپلودشده (عکس و فیش)
+## سفارش‌های قدیمی (کارت‌به‌کارت)
 
-## امنیت که در این مرحله رعایت شده
+سفارش‌های قبل از این نسخه با `payment_method = 'card'` ذخیره شده‌اند و بدون تغییر باقی می‌مانند. مدیر می‌تواند فیش آن‌ها را بررسی و تأیید یا رد کند. فیلد شماره کارت در تنظیمات فقط برای همین سفارش‌ها نگه داشته شده است.
 
-- رمز عبور کاربران و ادمین با bcrypt هش می‌شود؛ هیچ‌کدام به صورت متن ذخیره نمی‌شود.
-- قیمت‌ها در سرور از دیتابیس خوانده می‌شوند و فرانت نمی‌تواند قیمت را تغییر دهد.
-- ورود تا ۳۰ بار در ۱۵ دقیقه (کاربر) و ۱۰ بار (ادمین) محدود است.
-- حجم فیش حداکثر ۶ مگابایت (فقط عکس یا PDF)، حجم عکس‌ها ۴ مگابایت (فقط عکس).
-- هر کاربر فقط سفارش‌ها و چت خودش را می‌بیند.
+## پشتیبان‌گیری
 
-## قرارداد API (مبنای اتصال فرانت در مرحله‌ی ۳)
+قبل از هر deploy، از پوشه‌ی `DATA_DIR` (شامل `app.db`، `app.db-wal`، `app.db-shm` و `uploads/`) کپی بگیر.
 
-همه‌ی آدرس‌ها با `/api` شروع می‌شوند. برای مسیرهای کاربر و ادمین باید هدر زیر فرستاده شود:
-`Authorization: Bearer <token>`
+## تست پرداخت
 
-### عمومی
-| روش | مسیر | توضیح |
-|---|---|---|
-| GET | /health | وضعیت سرور |
-| GET | /shop | نام، زیرعنوان، آدرس، تلفن، ساعت کاری، عکس مغازه |
-| GET | /categories | دسته‌بندی‌ها |
-| GET | /products?category=id | لیست محصولات |
-| GET | /products/:id | جزئیات محصول به همراه میانگین امتیاز |
-| GET | /products/:id/reviews | نظرات تأیید‌شده |
-| GET | /slides | اسلایدهای صفحه‌ی اصلی |
-| POST | /auth/register | ثبت‌نام: `{name, phone, password}` → `{token, user}` |
-| POST | /auth/login | ورود: `{phone, password}` → `{token, user}` |
-
-### کاربر (با توکن کاربر)
-| روش | مسیر | توضیح |
-|---|---|---|
-| GET | /me | اطلاعات کاربر |
-| PATCH | /me | `{name, oldPassword, newPassword}` |
-| POST | /orders | `{customer:{name,phone,address}, items:[{id,qty}]}` → سفارش و اطلاعات پرداخت |
-| GET | /orders | سفارش‌های کاربر |
-| GET | /orders/:id | جزئیات یک سفارش |
-| POST | /orders/:id/receipt | آپلود فیش با فیلد `receipt` (multipart) |
-| GET | /me/reviews | نظرات کاربر |
-| POST | /products/:id/reviews | `{rating (1-5), comment}` |
-| GET | /chat | پیام‌های چت کاربر |
-| POST | /chat | `{text}` → لیست کامل پیام‌ها |
-
-### ادمین (با توکن ادمین)
-| روش | مسیر | توضیح |
-|---|---|---|
-| POST | /admin/login | `{username, password}` → `{token}` |
-| GET | /admin/orders | همه‌ی سفارش‌ها |
-| POST | /admin/orders/:id/confirm | تأیید سفارش |
-| POST | /admin/orders/:id/reject | رد سفارش |
-| DELETE | /admin/orders/:id/receipt | حذف فیش از حافظه |
-| GET | /admin/users | کاربران |
-| DELETE | /admin/users/:id | حذف کاربر |
-| GET/POST | /admin/products | لیست و افزودن (multipart با فیلد `image` اختیاری) |
-| PATCH/DELETE | /admin/products/:id | ویرایش و حذف |
-| GET/POST | /admin/categories | لیست و افزودن |
-| PATCH/DELETE | /admin/categories/:id | تغییر نام و حذف |
-| GET/POST | /admin/slides | لیست و افزودن (فیلد `image` اختیاری، `target` = `p:id` یا `c:id` یا `none`) |
-| PATCH/DELETE | /admin/slides/:id | ویرایش و حذف |
-| PUT | /admin/slides-order | `{ids:[...]}` ترتیب جدید |
-| GET | /admin/reviews?status=pending | نظرات (pending، approved، rejected، all) |
-| PATCH/DELETE | /admin/reviews/:id | `{status}` برای تأیید یا رد، و حذف |
-| GET | /admin/chat | گفتگوها |
-| GET/POST | /admin/chat/:userId | خواندن و پاسخ دادن |
-| GET | /admin/settings | همه‌ی تنظیمات (شامل کارت) |
-| PATCH | /admin/settings | ویرایش تنظیمات |
-| POST | /admin/settings/photo | عکس مغازه (فیلد `photo`) |
-| GET | /admin/storage | فایل‌ها و حجم |
-| POST | /admin/storage/cleanup | حذف فایل‌های بلااستفاده |
-
-فایل‌های آپلودشده در آدرس `/uploads/<نام فایل>` در دسترس‌اند.
-
-## نکته‌ی مهم
-
-رمز ادمین در هر بار اجرای سرور از `.env` خوانده و در دیتابیس به‌روز می‌شود. برای تغییر رمز، فقط مقدار `ADMIN_PASSWORD` را عوض کن و سرور را دوباره اجرا کن.
+۱. `ZARINPAL_SANDBOX=true` و یک شناسه‌ی تست را در `.env` بگذار.
+۲. یک سفارش ثبت کن و روی «پرداخت آنلاین» کلیک کن.
+۳. بعد از بازگشت، وضعیت سفارش در داشبورد و پنل مدیریت باید `پرداخت‌شده` باشد.
+4. تراکنش ناموفق، لغو شده و بازگشت بدون پرداخت را هم تست کن.

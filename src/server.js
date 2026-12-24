@@ -1,21 +1,36 @@
-// نقطه‌ی ورود سرور API
 const express = require("express");
 const helmet = require("helmet");
 const cors = require("cors");
 const rateLimit = require("express-rate-limit");
+const path = require("path");
 const config = require("./config");
 require("./db");
 const { seed } = require("./seed");
-const path = require("path");
 const { HttpError } = require("./utils");
 
 seed();
 
 const app = express();
+app.disable("x-powered-by");
 app.set("trust proxy", 1);
-app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
 
-// فقط از آدرس‌های مجاز فرانت درخواست پذیرفته می‌شود
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: "same-origin" },
+    contentSecurityPolicy: {
+      useDefaults: true,
+      directives: {
+        "script-src": ["'self'"],
+        "style-src": ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+        "font-src": ["'self'", "https://fonts.gstatic.com", "data:"],
+        "img-src": ["'self'", "data:", "blob:"],
+        "connect-src": ["'self'"],
+        "frame-ancestors": ["'none'"]
+      }
+    }
+  })
+);
+
 app.use(
   cors({
     origin: (origin, cb) => cb(null, !origin || config.frontendOrigins.includes(origin)),
@@ -26,17 +41,21 @@ app.use(
 
 app.use(express.json({ limit: "100kb" }));
 
-// فایل‌های آپلودشده (عکس محصول، اسلاید، مغازه، فیش)
-app.use("/uploads", express.static(config.uploadDir, { dotfiles: "deny", index: false }));
+// محدودیت کلی برای همه‌ی API (ضد اسپم و سوءاستفاده)
+const apiLimiter = rateLimit({ windowMs: 60 * 1000, max: 240, standardHeaders: true, legacyHeaders: false });
+app.use("/api", apiLimiter);
 
-// فرانت (صفحات HTML، CSS، JS و عکس‌ها) از پوشه‌ی public
-app.use(express.static(path.join(__dirname, "..", "public")));
-
-// محدودیت تلاش برای ورود (ضد حدس رمز)
+// محدودیت تلاش ورود و ثبت‌نام
 const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false });
 const adminLoginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 10, standardHeaders: true, legacyHeaders: false });
 app.use("/api/auth", authLimiter);
 app.use("/api/admin/login", adminLoginLimiter);
+
+// فایل‌های آپلودشده؛ فقط داخل پوشه‌ی uploads سرو می‌شوند
+app.use("/uploads", express.static(config.uploadDir, { dotfiles: "deny", index: false, maxAge: "1d" }));
+
+// فرانت از پوشه‌ی public (فقط فایل‌های عمومی)
+app.use(express.static(path.join(__dirname, "..", "public"), { dotfiles: "deny" }));
 
 app.use("/api", require("./routes/public"));
 app.use("/api/admin", require("./routes/admin"));
@@ -44,7 +63,6 @@ app.use("/api", require("./routes/user"));
 
 app.use("/api", (req, res) => res.status(404).json({ error: "مسیر پیدا نشد." }));
 
-// مدیریت یکجای خطاها
 app.use((err, req, res, next) => {
   if (err.code === "LIMIT_FILE_SIZE") return res.status(413).json({ error: "حجم فایل بیشتر از حد مجاز است." });
   if (err instanceof HttpError || err.status) {

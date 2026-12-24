@@ -1,7 +1,6 @@
-// اتصال به SQLite و ساخت جدول‌ها
 const fs = require("fs");
 const path = require("path");
-const { DatabaseSync } = require("node:sqlite"); // SQLite داخلی Node؛ نیاز به کامپایل ندارد
+const { DatabaseSync } = require("node:sqlite");
 const config = require("./config");
 
 fs.mkdirSync(path.dirname(config.dbPath), { recursive: true });
@@ -9,9 +8,8 @@ fs.mkdirSync(path.dirname(config.dbPath), { recursive: true });
 const db = new DatabaseSync(config.dbPath);
 db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
 
-// معادل db.transaction در better-sqlite3: تابع را داخل یک تراکنش اجرا می‌کند
 db.transaction = (fn) => (...args) => {
-  db.exec("BEGIN");
+  db.exec("BEGIN IMMEDIATE");
   try {
     const result = fn(...args);
     db.exec("COMMIT");
@@ -120,6 +118,36 @@ db.exec(`
     mime TEXT,
     created_at TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS payment_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id TEXT,
+    event TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  );
 `);
+
+// مایگریشن امن: فقط ستون جدید اضافه می‌شود و داده‌ی قدیمی حذف یا تغییر نمی‌کند
+function columnsOf(table) {
+  return db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+}
+
+function addColumnIfMissing(table, column, definition) {
+  if (!columnsOf(table).includes(column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
+// سفارش‌های قدیمی (کارت‌به‌کارت) با payment_method = 'card' می‌مانند
+addColumnIfMissing("orders", "payment_status", "TEXT NOT NULL DEFAULT 'none'");
+addColumnIfMissing("orders", "payment_method", "TEXT NOT NULL DEFAULT 'card'");
+addColumnIfMissing("orders", "gateway_authority", "TEXT");
+addColumnIfMissing("orders", "gateway_ref_id", "TEXT");
+addColumnIfMissing("orders", "paid_at", "TEXT");
+
+addColumnIfMissing("users", "token_version", "INTEGER NOT NULL DEFAULT 0");
+
+db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_authority ON orders(gateway_authority)");
 
 module.exports = db;

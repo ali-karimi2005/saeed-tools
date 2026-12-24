@@ -1,14 +1,14 @@
-// توکن JWT و میان‌افزارهای احراز هویت
 const jwt = require("jsonwebtoken");
 const config = require("./config");
+const db = require("./db");
 const { HttpError } = require("./utils");
 
+// توکن کاربر شامل نسخه‌ی توکن است؛ با تغییر رمز، نسخه عوض می‌شود و توکن قدیمی باطل می‌شود
 function signToken(payload, role) {
   const expiresIn = role === "admin" ? "12h" : "30d";
   return jwt.sign({ ...payload, role }, config.jwtSecret, { expiresIn });
 }
 
-// نقش مورد نیاز: "user" یا "admin"
 function requireRole(role) {
   return (req, res, next) => {
     const header = req.headers.authorization || "";
@@ -17,6 +17,12 @@ function requireRole(role) {
     try {
       const payload = jwt.verify(token, config.jwtSecret);
       if (payload.role !== role) throw new Error("wrong role");
+
+      if (role === "user") {
+        const user = db.prepare("SELECT token_version FROM users WHERE id = ?").get(payload.sub);
+        if (!user || user.token_version !== (payload.v || 0)) throw new Error("revoked");
+      }
+
       req.auth = payload;
       next();
     } catch (e) {

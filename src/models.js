@@ -18,12 +18,6 @@ function publicShop() {
   return { name: s.name, subtitle: s.subtitle, address: s.address, phone: s.phone, hours: s.hours || [], photo: s.photo || null };
 }
 
-// اطلاعات پرداخت که فقط بعد از ثبت سفارش به مشتری نشان داده می‌شود
-function paymentInfo() {
-  const s = getSetting("shop") || {};
-  return { bank: s.bank || {}, notes: s.paymentNotes || [] };
-}
-
 const userJson = (u) => ({ id: u.id, name: u.name, phone: u.phone, createdAt: u.created_at, lastLogin: u.last_login });
 
 const categoryJson = (c) => ({ id: c.id, name: c.name });
@@ -72,6 +66,10 @@ function orderJson(o) {
     items,
     total: o.total,
     status: o.status,
+    paymentMethod: o.payment_method || "card",
+    paymentStatus: o.payment_status || "none",
+    gatewayRefId: o.gateway_ref_id || null,
+    paidAt: o.paid_at || null,
     receipt: o.receipt || null,
     receiptType: o.receipt_mime || null,
     receiptDate: o.receipt_at || null,
@@ -85,7 +83,6 @@ module.exports = {
   getSetting,
   setSetting,
   publicShop,
-  paymentInfo,
   userJson,
   categoryJson,
   productJson,

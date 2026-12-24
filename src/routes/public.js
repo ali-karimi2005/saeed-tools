@@ -1,4 +1,3 @@
-// مسیرهای عمومی: بدون نیاز به ورود (فروشگاه، دسته‌ها، محصولات، اسلایدها، نظرات تأیید‌شده، ثبت‌نام و ورود)
 const bcrypt = require("bcryptjs");
 const express = require("express");
 const db = require("../db");
@@ -20,7 +19,7 @@ router.get("/categories", (req, res) => {
 router.get("/products", (req, res) => {
   const cat = req.query.category;
   const rows = cat
-    ? db.prepare("SELECT * FROM products WHERE category_id = ? ORDER BY id").all(cat)
+    ? db.prepare("SELECT * FROM products WHERE category_id = ? ORDER BY id").all(String(cat))
     : db.prepare("SELECT * FROM products ORDER BY id").all();
   res.json(rows.map(productJson));
 });
@@ -34,7 +33,6 @@ router.get("/products/:id", (req, res) => {
   res.json({ ...productJson(p), rating: Number(stats.avg.toFixed(1)), reviewCount: stats.count });
 });
 
-// فقط نظرات تأیید‌شده
 router.get("/products/:id/reviews", (req, res) => {
   const rows = db
     .prepare("SELECT * FROM reviews WHERE product_id = ? AND status = 'approved' ORDER BY created_at DESC")
@@ -47,7 +45,7 @@ router.get("/slides", (req, res) => {
   res.json(rows.map(slideJson));
 });
 
-// ثبت‌نام کاربر جدید
+// ثبت‌نام: پیام خطا شماره‌ی موجود را لو نمی‌دهد
 router.post(
   "/auth/register",
   wrap(async (req, res) => {
@@ -56,24 +54,20 @@ router.post(
     const password = String(req.body.password || "");
     if (!name) throw new HttpError(400, "نام و نام خانوادگی را وارد کنید.");
     if (!isPhone(phone)) throw new HttpError(400, "شماره موبایل معتبر نیست (مثلاً 09xxxxxxxxx).");
-    if (password.length < 6) throw new HttpError(400, "رمز عبور باید حداقل ۶ کاراکتر باشد.");
+    if (password.length < 8) throw new HttpError(400, "رمز عبور باید حداقل ۸ کاراکتر باشد.");
     if (db.prepare("SELECT 1 FROM users WHERE phone = ?").get(phone)) {
-      throw new HttpError(409, "با این شماره قبلاً ثبت‌نام شده‌اید.");
+      throw new HttpError(409, "ثبت‌نام انجام نشد. اگر حساب دارید وارد شوید.");
     }
 
     const id = randomId("u");
     const created = now();
     const hash = await bcrypt.hash(password, 10);
-    db.prepare("INSERT INTO users (id, name, phone, password_hash, created_at, last_login) VALUES (?, ?, ?, ?, ?, ?)").run(
-      id,
-      name,
-      phone,
-      hash,
-      created,
-      created
-    );
+    db.prepare(
+      "INSERT INTO users (id, name, phone, password_hash, created_at, last_login, token_version) VALUES (?, ?, ?, ?, ?, ?, 0)"
+    ).run(id, name, phone, hash, created, created);
+
     const user = db.prepare("SELECT * FROM users WHERE id = ?").get(id);
-    res.status(201).json({ token: signToken({ sub: id }, "user"), user: userJson(user) });
+    res.status(201).json({ token: signToken({ sub: id, v: 0 }, "user"), user: userJson(user) });
   })
 );
 
@@ -89,7 +83,7 @@ router.post(
 
     db.prepare("UPDATE users SET last_login = ? WHERE id = ?").run(now(), user.id);
     const fresh = db.prepare("SELECT * FROM users WHERE id = ?").get(user.id);
-    res.json({ token: signToken({ sub: user.id }, "user"), user: userJson(fresh) });
+    res.json({ token: signToken({ sub: user.id, v: fresh.token_version }, "user"), user: userJson(fresh) });
   })
 );
 
