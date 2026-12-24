@@ -277,7 +277,6 @@ function initHome() {
   const featured = document.getElementById("featured-products");
   if (featured) featured.innerHTML = PRODUCTS.slice(0, 4).map(renderProductCard).join("");
 }
-
 function initProducts() {
   const currentCat = new URLSearchParams(location.search).get("cat");
   const filters = document.getElementById("category-filters");
@@ -285,6 +284,7 @@ function initProducts() {
   const title = document.getElementById("products-title");
 
   const all = [{ id: "all", name: "همه" }, ...CATEGORIES];
+
   filters.innerHTML = all
     .map((c) => {
       const isActive = (c.id === "all" && !currentCat) || String(c.id) === String(currentCat);
