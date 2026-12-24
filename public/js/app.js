@@ -51,6 +51,28 @@ function safeNext(raw) {
   return /^[a-z-]+\.html(\?[\w=&%.-]*)?$/i.test(v) ? v : "dashboard.html";
 }
 
+// ---------- سئو: عنوان، توضیح متا و canonical ----------
+
+function setMeta(name, content) {
+  let el = document.querySelector(`meta[name="${name}"]`);
+  if (!el) {
+    el = document.createElement("meta");
+    el.name = name;
+    document.head.appendChild(el);
+  }
+  el.content = content;
+}
+
+function setCanonical(url) {
+  let el = document.querySelector('link[rel="canonical"]');
+  if (!el) {
+    el = document.createElement("link");
+    el.rel = "canonical";
+    document.head.appendChild(el);
+  }
+  el.href = url;
+}
+
 // ---------- سبد خرید (فقط در مرورگر) ----------
 
 function getCart() {
@@ -265,15 +287,33 @@ function initProducts() {
   const all = [{ id: "all", name: "همه" }, ...CATEGORIES];
   filters.innerHTML = all
     .map((c) => {
-      const isActive = (c.id === "all" && !currentCat) || c.id === currentCat;
+      const isActive = (c.id === "all" && !currentCat) || String(c.id) === String(currentCat);
       const href = c.id === "all" ? "products.html" : `products.html?cat=${encodeURIComponent(c.id)}`;
       return `<a href="${href}" class="filter-chip ${isActive ? "active" : ""}">${escapeHtml(c.name)}</a>`;
     })
     .join("");
 
-  const list = currentCat ? PRODUCTS.filter((p) => p.category === currentCat) : PRODUCTS;
-  const catName = CATEGORIES.find((c) => c.id === currentCat);
+  const catName = CATEGORIES.find((c) => String(c.id) === String(currentCat));
+  const list = catName
+    ? PRODUCTS.filter((p) => String(p.category) === String(currentCat))
+    : currentCat
+      ? []
+      : PRODUCTS;
+
+  const pageTitle = catName
+    ? `${catName.name} | خرید ابزار در بندرعباس`
+    : "خرید انواع ابزار دستی و برقی در بندرعباس";
+
   title.textContent = catName ? catName.name : "همه محصولات";
+  document.title = `${pageTitle} | ${SHOP.name || "SAEED TOOLS"}`;
+  setMeta(
+    "description",
+    catName
+      ? `خرید ${catName.name} از فروشگاه ابزار سعید در بندرعباس. مشاهده محصولات و قیمت‌ها.`
+      : "مشاهده و خرید انواع ابزار دستی، برقی و صنعتی از فروشگاه ابزار سعید در بندرعباس."
+  );
+  setCanonical(location.origin + location.pathname + (catName ? `?cat=${encodeURIComponent(currentCat)}` : ""));
+
   grid.innerHTML = list.length
     ? list.map(renderProductCard).join("")
     : `<p class="empty">محصولی در این دسته‌بندی وجود ندارد.</p>`;
@@ -292,7 +332,11 @@ function initProduct() {
 
   const cat = CATEGORIES.find((c) => c.id === p.category);
   const img = fileUrl(p.image);
-  document.title = `${p.name} | ${SHOP.name || ""}`;
+
+  document.title = `${p.name} | ${SHOP.name || "SAEED TOOLS"}`;
+  setMeta("description", (p.description || `خرید ${p.name} از فروشگاه ابزار سعید در بندرعباس`).slice(0, 160));
+  setCanonical(location.origin + location.pathname + location.search);
+
   box.innerHTML = `
     <div class="detail-image">
       ${img ? `<img src="${escapeHtml(img)}" alt="${escapeHtml(p.name)}">` : `<span class="placeholder big">${escapeHtml(p.name.charAt(0))}</span>`}
